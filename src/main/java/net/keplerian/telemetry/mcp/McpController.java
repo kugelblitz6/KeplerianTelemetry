@@ -185,8 +185,8 @@ public class McpController {
                     "Returns the orbit of an object (default: the selected craft): parent body, semi-major axis, eccentricity, inclination, node, argument of periapsis, mean anomaly, periapsis/apoapsis altitude above the parent's surface, period, time to periapsis/apoapsis, whether it is in orbit (periapsis above the Karman line), and the next SOI change if the predicted path enters another body's SOI. Hyperbolic orbits have null apoapsis/period.",
                     "{\"type\":\"object\",\"properties\":{\"objectId\":{\"type\":\"integer\",\"description\":\"Object id from list_objects. Omit for the selected craft.\"}}}"),
             new Tool("select_object",
-                    "Selects an object (craft or body), as clicking it on screen does. Other commands act on the selected craft.",
-                    "{\"type\":\"object\",\"properties\":{\"objectId\":{\"type\":\"integer\"}},\"required\":[\"objectId\"]}"),
+                    "Selects an object (craft or body), as clicking it on screen does. For a controllable craft it also starts craft control (opens the control panel, as the SPACE CRAFT CONTROL button does) unless control is false. Other commands act on the selected craft either way.",
+                    "{\"type\":\"object\",\"properties\":{\"objectId\":{\"type\":\"integer\"},\"control\":{\"type\":\"boolean\",\"description\":\"Open the control panel for a controllable craft (default true).\"}},\"required\":[\"objectId\"]}"),
             new Tool("set_time_ratio",
                     "Sets the time acceleration ratio (1 = real time, 0 = pause). The game clamps it to the current limit (x1 near the ground or near other craft, x4 during powered flight in the atmosphere, etc.); the result has the applied ratio and the limit. Fails while a time_skip is running.",
                     "{\"type\":\"object\",\"properties\":{\"ratio\":{\"type\":\"number\"}},\"required\":[\"ratio\"]}"),
@@ -221,7 +221,7 @@ public class McpController {
                 case "get_flight_events" -> flightRecordService.getFlightEvents(seconds);
                 case "save_flight_record" -> flightRecordService.saveFlightRecord(seconds);
                 case "get_orbit" -> controlService.getOrbit(arguments.path("objectId").canConvertToLong() ? arguments.path("objectId").asLong() : null);
-                case "select_object" -> commandResult(controlService.selectObject(arguments.path("objectId").asLong()));
+                case "select_object" -> commandResult(controlService.selectObject(arguments.path("objectId").asLong(), arguments.path("control").isBoolean() ? arguments.path("control").asBoolean() : null));
                 case "set_time_ratio" -> commandResult(controlService.setTimeRatio(arguments.path("ratio").asDouble()));
                 case "time_skip" -> controlService.timeSkip(arguments.path("target").asText(""), optionalDouble(arguments, "seconds"), optionalDouble(arguments, "timeout"));
                 case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));

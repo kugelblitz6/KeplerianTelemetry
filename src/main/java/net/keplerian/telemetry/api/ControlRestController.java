@@ -54,13 +54,13 @@ public class ControlRestController {
         return service.waitFor(optionalDouble(body, "seconds"), events, optionalDouble(body, "timeout"));
     }
 
-    /** body: {"objectId": 100008}。見つからなければ 409 */
+    /** body: {"objectId": 100008, "control": true}。操作できる機体なら操作パネルも開く（control: false で開かない）。見つからなければ 409 */
     @PostMapping("/select")
     public ResponseEntity<ObjectNode> selectObject(@RequestBody JsonNode body) {
         if (!body.path("objectId").canConvertToLong()) {
             throw new KsdRequestException(HttpStatus.BAD_REQUEST, "objectId is required");
         }
-        return commandResult(service.selectObject(body.path("objectId").asLong()));
+        return commandResult(service.selectObject(body.path("objectId").asLong(), body.path("control").isBoolean() ? body.path("control").asBoolean() : null));
     }
 
     /** 軌道要素と近点・遠点など。objectId を省けば選択中の機体 */

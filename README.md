@@ -323,7 +323,7 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 | サーバ → KSD | `CommandSetTimeRatio` | `{ "requestId": "...", "ratio": 100 }` |
 | サーバ → KSD | `CommandTimeSkip` | `{ "requestId": "...", "target": "Apoapsis", "seconds": 600, "timeout": 600 }` |
 | サーバ → KSD | `CommandWait` | `{ "requestId": "...", "seconds": 60, "events": ["OrbitInsertion"], "timeout": 600 }` |
-| サーバ → KSD | `CommandSelectObject` | `{ "requestId": "...", "objectId": 100008 }` |
+| サーバ → KSD | `CommandSelectObject` | `{ "requestId": "...", "objectId": 100008, "control": true }`（応答の `CommandResult` に `controlRequested`） |
 | サーバ → KSD | `QueryOrbit` | `{ "requestId": "...", "objectId": 100008 }`（`objectId` を省けば選択中の機体） |
 | KSD → サーバ | `CommandResult` | `{ "requestId": "...", "ok": true, "reason": "...", "frame": 123, ... }`（`CommandSetTimeRatio` では `ratio` と `maxRatio` も） |
 | KSD → サーバ | `TimeSkipResult` / `WaitResult` | `{ "requestId": "...", "reached": true, "reason": "reached", "frame": 123, "gameTime": ..., "event": {...}, "state": {...} }` |
@@ -508,7 +508,7 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 | POST | `/api/control/time-ratio` | `{"ratio": 100}` | 時間加速の倍率（0 で一時停止）。上限で切り詰めた値と上限を返す。早送り中は受け付けない |
 | POST | `/api/control/time-skip` | `{"target": "Apoapsis", "seconds": 600, "timeout": 600}` | 画面の早送りと同じ。`target` は `Periapsis` / `Apoapsis` / `AscendingNode` / `DescendingNode` / `SOI` / `Maneuver` / `Seconds`（`seconds` を使う） |
 | POST | `/api/control/wait` | `{"seconds": 60, "events": ["OrbitInsertion"], "timeout": 600}` | 時間加速を変えずに、ゲーム内時刻で `seconds` 秒経つか、選択中の機体に `events` のどれかが起きるまで待つ（爆発でも終わる） |
-| POST | `/api/control/select` | `{"objectId": 100008}` | 選択する機体（天体も可）を切り替える |
+| POST | `/api/control/select` | `{"objectId": 100008, "control": true}` | 選択する機体（天体も可）を切り替える。操作できる機体なら、SPACE CRAFT CONTROL ボタンと同じく操作パネルも開く（`control: false` で開かない） |
 | GET | `/api/control/orbit` | `?objectId=100008`（省略可） | 軌道要素、近点・遠点の高度、周期、近点・遠点までの時間、次の SOI |
 
 - 指令が受け付けられなかった（`ok: false`）ときは 409。KSD が未接続なら 503、応答が無ければ 504、KSD が `Error` を返したら 400
@@ -533,7 +533,7 @@ claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
 | `get_flight_events` | `seconds` | `GET /api/flight-events` と同じ |
 | `save_flight_record` | `seconds` | `POST /api/flight-record` と同じ。返されたフォルダのファイルをクライアントが読む |
 | `get_orbit` | `objectId`（省略可） | `GET /api/control/orbit` と同じ |
-| `select_object` | `objectId` | `POST /api/control/select` と同じ |
+| `select_object` | `objectId`, `control` | `POST /api/control/select` と同じ |
 | `set_time_ratio` | `ratio` | `POST /api/control/time-ratio` と同じ |
 | `time_skip` | `target`, `seconds`, `timeout` | `POST /api/control/time-skip` と同じ |
 | `wait` | `seconds`, `events`, `timeout` | `POST /api/control/wait` と同じ |

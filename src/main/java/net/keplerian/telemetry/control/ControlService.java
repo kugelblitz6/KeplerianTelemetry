@@ -89,10 +89,17 @@ public class ControlService {
         return requestWait("CommandWait", params, timeout);
     }
 
-    /** 選択する機体（天体も可）を切り替える */
-    public ObjectNode selectObject(long objectId) {
+    /**
+     * 選択する機体（天体も可）を切り替える
+     *
+     * @param control 操作できる機体のとき、操作を始めて操作パネルを開くか（null なら KSD の既定＝開く）
+     */
+    public ObjectNode selectObject(long objectId, Boolean control) {
         ObjectNode params = objectMapper.createObjectNode();
         params.put("objectId", objectId);
+        if (control != null) {
+            params.put("control", control);
+        }
         return request("CommandSelectObject", params, commandTimeoutSeconds);
     }
 
