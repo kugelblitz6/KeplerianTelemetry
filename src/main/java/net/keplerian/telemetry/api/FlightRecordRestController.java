@@ -1,7 +1,7 @@
 package net.keplerian.telemetry.api;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import net.keplerian.telemetry.flightrecord.FlightRecordException;
+import net.keplerian.telemetry.flightrecord.KsdRequestException;
 import net.keplerian.telemetry.flightrecord.FlightRecordResult;
 import net.keplerian.telemetry.flightrecord.FlightRecordService;
 import org.springframework.http.ResponseEntity;
@@ -53,8 +53,8 @@ public class FlightRecordRestController {
         return service.getFlightEvents(seconds);
     }
 
-    @ExceptionHandler(FlightRecordException.class)
-    public ResponseEntity<Map<String, String>> handle(FlightRecordException e) {
+    @ExceptionHandler(KsdRequestException.class)
+    public ResponseEntity<Map<String, String>> handle(KsdRequestException e) {
         return ResponseEntity.status(e.getStatus()).body(Map.of("error", e.getMessage()));
     }
 }

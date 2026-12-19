@@ -2,6 +2,7 @@ package net.keplerian.telemetry.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.keplerian.telemetry.control.ControlService;
 import net.keplerian.telemetry.flightrecord.FlightRecordService;
 import net.keplerian.telemetry.model.ObjectInfoMessage;
 import net.keplerian.telemetry.model.SpaceObjectInput;
@@ -38,14 +39,16 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
     private final ObjectMapper objectMapper;
     private final TelemetryStore store;
     private final FlightRecordService flightRecordService;
+    private final ControlService controlService;
     private final Set<WebSocketSession> sessions = new CopyOnWriteArraySet<>();
     // refreshTelemetry() が待っている、次の Telemetry の受信
     private final Set<CompletableFuture<Void>> telemetryWaiters = new CopyOnWriteArraySet<>();
 
-    public KsdWebSocketHandler(ObjectMapper objectMapper, TelemetryStore store, FlightRecordService flightRecordService) {
+    public KsdWebSocketHandler(ObjectMapper objectMapper, TelemetryStore store, FlightRecordService flightRecordService, ControlService controlService) {
         this.objectMapper = objectMapper;
         this.store = store;
         this.flightRecordService = flightRecordService;
+        this.controlService = controlService;
     }
 
     /**
@@ -136,7 +139,11 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
                 case "FlightRecordChunk"    -> flightRecordService.onFlightRecordChunk(root);
                 case "FlightRecordComplete" -> flightRecordService.onFlightRecordComplete(root);
                 case "FlightState", "FlightEvents" -> flightRecordService.onQueryResponse(root);
-                case "Error"                -> flightRecordService.onError(root);
+                case "CommandResult", "TimeSkipResult", "WaitResult", "Orbit" -> controlService.onResponse(root);
+                case "Error"                -> {
+                    flightRecordService.onError(root);
+                    controlService.onError(root);
+                }
                 default                     -> log.warn("Unknown messageType '{}' from {}", messageType, session.getId());
             }
         } catch (Exception e) {
@@ -185,6 +192,7 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
         sessions.remove(session);
         if (sessions.stream().noneMatch(WebSocketSession::isOpen)) {
             flightRecordService.onDisconnected();
+            controlService.onDisconnected();
         }
         log.info("KSD disconnected: {} ({})", session.getId(), status);
     }

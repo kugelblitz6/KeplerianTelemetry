@@ -105,7 +105,7 @@ public class FlightRecordService {
             request.put("seconds", seconds);
             send(request);
             return await(pending.future, recordTimeoutSeconds);
-        } catch (FlightRecordException e) {
+        } catch (KsdRequestException e) {
             discard(pending);
             throw e;
         } finally {
@@ -150,7 +150,7 @@ public class FlightRecordService {
 
     private void send(ObjectNode request) {
         if (!ksd.sendToKsd(request.toString())) {
-            throw new FlightRecordException(HttpStatus.SERVICE_UNAVAILABLE, "KSD is not connected");
+            throw new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "KSD is not connected");
         }
     }
 
@@ -158,15 +158,15 @@ public class FlightRecordService {
         try {
             return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
-            throw new FlightRecordException(HttpStatus.GATEWAY_TIMEOUT, "KSD did not respond in " + timeoutSeconds + " s");
+            throw new KsdRequestException(HttpStatus.GATEWAY_TIMEOUT, "KSD did not respond in " + timeoutSeconds + " s");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new FlightRecordException(HttpStatus.SERVICE_UNAVAILABLE, "interrupted");
+            throw new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "interrupted");
         } catch (ExecutionException e) {
-            if (e.getCause() instanceof FlightRecordException fre) {
+            if (e.getCause() instanceof KsdRequestException fre) {
                 throw fre;
             }
-            throw new FlightRecordException(HttpStatus.INTERNAL_SERVER_ERROR, String.valueOf(e.getCause()));
+            throw new KsdRequestException(HttpStatus.INTERNAL_SERVER_ERROR, String.valueOf(e.getCause()));
         }
     }
 
@@ -180,12 +180,12 @@ public class FlightRecordService {
         try {
             String file = message.path("file").asText("");
             if (!ALLOWED_FILES.contains(file)) {
-                throw new FlightRecordException(HttpStatus.BAD_GATEWAY, "unexpected file from KSD: " + file);
+                throw new KsdRequestException(HttpStatus.BAD_GATEWAY, "unexpected file from KSD: " + file);
             }
             int seq = message.path("seq").asInt(-1);
             int expected = pending.nextSeq.getOrDefault(file, 0);
             if (seq != expected) {
-                throw new FlightRecordException(HttpStatus.BAD_GATEWAY, "chunk out of order: " + file + " seq " + seq + " (expected " + expected + ")");
+                throw new KsdRequestException(HttpStatus.BAD_GATEWAY, "chunk out of order: " + file + " seq " + seq + " (expected " + expected + ")");
             }
             if (pending.directory == null) {
                 pending.directory = createRecordDirectory();
@@ -202,10 +202,10 @@ public class FlightRecordService {
                 pending.writers.remove(file);
                 pending.completedFiles.add(file);
             }
-        } catch (FlightRecordException e) {
+        } catch (KsdRequestException e) {
             pending.future.completeExceptionally(e);
         } catch (IOException e) {
-            pending.future.completeExceptionally(new FlightRecordException(HttpStatus.INTERNAL_SERVER_ERROR, "failed to write flight record: " + e.getMessage()));
+            pending.future.completeExceptionally(new KsdRequestException(HttpStatus.INTERNAL_SERVER_ERROR, "failed to write flight record: " + e.getMessage()));
         }
     }
 
@@ -215,7 +215,7 @@ public class FlightRecordService {
             return;
         }
         if (pending.directory == null || !pending.writers.isEmpty()) {
-            pending.future.completeExceptionally(new FlightRecordException(HttpStatus.BAD_GATEWAY, "flight record ended before all files were received"));
+            pending.future.completeExceptionally(new KsdRequestException(HttpStatus.BAD_GATEWAY, "flight record ended before all files were received"));
             return;
         }
         List<Long> objectIds = new ArrayList<>();
@@ -243,7 +243,7 @@ public class FlightRecordService {
 
     public void onError(JsonNode message) {
         String requestId = message.path("requestId").asText("");
-        FlightRecordException error = new FlightRecordException(HttpStatus.NOT_FOUND, "KSD: " + message.path("reason").asText("error"));
+        KsdRequestException error = new KsdRequestException(HttpStatus.NOT_FOUND, "KSD: " + message.path("reason").asText("error"));
         PendingRecord pending = pendingRecords.get(requestId);
         if (pending != null) {
             pending.future.completeExceptionally(error);
@@ -256,7 +256,7 @@ public class FlightRecordService {
 
     /** KSD が切れたら、待っている要求をすべて失敗にする */
     public void onDisconnected() {
-        FlightRecordException error = new FlightRecordException(HttpStatus.SERVICE_UNAVAILABLE, "KSD disconnected");
+        KsdRequestException error = new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "KSD disconnected");
         pendingRecords.values().forEach(p -> p.future.completeExceptionally(error));
         pendingQueries.values().forEach(f -> f.completeExceptionally(error));
     }

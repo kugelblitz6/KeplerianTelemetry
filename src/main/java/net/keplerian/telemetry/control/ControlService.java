@@ -1,0 +1,166 @@
+package net.keplerian.telemetry.control;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.keplerian.telemetry.flightrecord.KsdRequestException;
+import net.keplerian.telemetry.websocket.KsdWebSocketHandler;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * KSD を外部から操作する指令（KSD 側の Docs/ExternalControl.md 段階3）。
+ *
+ * 指令に requestId を付けて KSD へ送り、同じ requestId の応答（CommandResult / TimeSkipResult / WaitResult / Orbit）を待って返す。
+ * KSD が Error を返したら KsdRequestException にする。
+ */
+@Component
+public class ControlService {
+
+    /** 早送り・待つで、KSD 側の timeout に足して待つ秒数（KSD の timeout 応答が先に届くように） */
+    private static final long WAIT_MARGIN_SECONDS = 30;
+
+    /** KSD 側の早送り・待つの既定の timeout（ATelemetry::DefaultCommandTimeoutSeconds と同じ） */
+    private static final double DEFAULT_WAIT_TIMEOUT_SECONDS = 600.0;
+
+    private final ObjectMapper objectMapper;
+    private final KsdWebSocketHandler ksd;
+    private final long commandTimeoutSeconds;
+
+    private final Map<String, CompletableFuture<ObjectNode>> pending = new ConcurrentHashMap<>();
+
+    public ControlService(ObjectMapper objectMapper,
+                          @Lazy KsdWebSocketHandler ksd,
+                          @Value("${keplerian.control.command-timeout-seconds:10}") long commandTimeoutSeconds) {
+        this.objectMapper = objectMapper;
+        this.ksd = ksd;
+        this.commandTimeoutSeconds = commandTimeoutSeconds;
+    }
+
+    // ---- 指令
+
+    /** 時間加速の倍率を指定する。上限で切り詰めた後の倍率（ratio）と上限（maxRatio）を返す */
+    public ObjectNode setTimeRatio(double ratio) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("ratio", ratio);
+        return request("CommandSetTimeRatio", params, commandTimeoutSeconds);
+    }
+
+    /**
+     * 画面の早送りと同じ。早送りが終わるまで待つ
+     *
+     * @param target  Periapsis / Apoapsis / AscendingNode / DescendingNode / SOI / Maneuver / Seconds
+     * @param seconds target が Seconds のときの秒数
+     * @param timeout 待つ実時間の上限（秒）。null なら KSD の既定（600秒）
+     */
+    public ObjectNode timeSkip(String target, Double seconds, Double timeout) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("target", target);
+        if (seconds != null) {
+            params.put("seconds", seconds);
+        }
+        return requestWait("CommandTimeSkip", params, timeout);
+    }
+
+    /**
+     * 時間加速を変えずに、ゲーム内時刻で seconds 秒経つか、events のどれかが起きるまで待つ
+     *
+     * @param events 飛行記録のイベントの type（Explosion、SoiChange、Landed など）か FlightLog の detail（StageSeparation、OrbitInsertion など）
+     */
+    public ObjectNode waitFor(Double seconds, List<String> events, Double timeout) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (seconds != null) {
+            params.put("seconds", seconds);
+        }
+        if (events != null && !events.isEmpty()) {
+            events.forEach(params.putArray("events")::add);
+        }
+        return requestWait("CommandWait", params, timeout);
+    }
+
+    /** 選択する機体（天体も可）を切り替える */
+    public ObjectNode selectObject(long objectId) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("objectId", objectId);
+        return request("CommandSelectObject", params, commandTimeoutSeconds);
+    }
+
+    /** 軌道要素と近点・遠点など。objectId が null なら選択中の機体 */
+    public ObjectNode getOrbit(Long objectId) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (objectId != null) {
+            params.put("objectId", objectId);
+        }
+        return request("QueryOrbit", params, commandTimeoutSeconds);
+    }
+
+    private ObjectNode requestWait(String messageType, ObjectNode params, Double timeout) {
+        double ksdTimeout = timeout != null && timeout > 0 ? timeout : DEFAULT_WAIT_TIMEOUT_SECONDS;
+        params.put("timeout", ksdTimeout);
+        return request(messageType, params, (long) Math.ceil(ksdTimeout) + WAIT_MARGIN_SECONDS);
+    }
+
+    private ObjectNode request(String messageType, ObjectNode params, long timeoutSeconds) {
+        String requestId = UUID.randomUUID().toString();
+        CompletableFuture<ObjectNode> future = new CompletableFuture<>();
+        pending.put(requestId, future);
+        try {
+            ObjectNode request = objectMapper.createObjectNode();
+            request.put("messageType", messageType);
+            request.put("requestId", requestId);
+            request.setAll(params);
+            if (!ksd.sendToKsd(request.toString())) {
+                throw new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "KSD is not connected");
+            }
+            ObjectNode response = future.get(timeoutSeconds, TimeUnit.SECONDS);
+            response.remove("requestId");
+            return response;
+        } catch (TimeoutException e) {
+            throw new KsdRequestException(HttpStatus.GATEWAY_TIMEOUT, "KSD did not respond in " + timeoutSeconds + " s");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "interrupted");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof KsdRequestException kre) {
+                throw kre;
+            }
+            throw new KsdRequestException(HttpStatus.INTERNAL_SERVER_ERROR, String.valueOf(e.getCause()));
+        } finally {
+            pending.remove(requestId);
+        }
+    }
+
+    // ---- KSD からの応答（KsdWebSocketHandler から呼ばれる）
+
+    /** CommandResult / TimeSkipResult / WaitResult / Orbit */
+    public void onResponse(JsonNode message) {
+        CompletableFuture<ObjectNode> future = pending.get(message.path("requestId").asText(""));
+        if (future != null && message instanceof ObjectNode node) {
+            future.complete(node);
+        }
+    }
+
+    public void onError(JsonNode message) {
+        CompletableFuture<ObjectNode> future = pending.get(message.path("requestId").asText(""));
+        if (future != null) {
+            future.completeExceptionally(new KsdRequestException(HttpStatus.BAD_REQUEST, "KSD: " + message.path("reason").asText("error")));
+        }
+    }
+
+    /** KSD が切れたら、待っている指令をすべて失敗にする */
+    public void onDisconnected() {
+        KsdRequestException error = new KsdRequestException(HttpStatus.SERVICE_UNAVAILABLE, "KSD disconnected");
+        pending.values().forEach(f -> f.completeExceptionally(error));
+    }
+}

@@ -5,7 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
-import net.keplerian.telemetry.flightrecord.FlightRecordException;
+import net.keplerian.telemetry.control.ControlService;
+import net.keplerian.telemetry.flightrecord.KsdRequestException;
 import net.keplerian.telemetry.flightrecord.FlightRecordService;
 import net.keplerian.telemetry.model.SpaceObject;
 import net.keplerian.telemetry.store.TelemetryStore;
@@ -47,12 +48,14 @@ public class McpController {
 
     private final TelemetryStore store;
     private final KsdWebSocketHandler ksdWebSocketHandler;
+    private final ControlService controlService;
 
-    public McpController(ObjectMapper objectMapper, FlightRecordService flightRecordService, TelemetryStore store, KsdWebSocketHandler ksdWebSocketHandler) {
+    public McpController(ObjectMapper objectMapper, FlightRecordService flightRecordService, TelemetryStore store, KsdWebSocketHandler ksdWebSocketHandler, ControlService controlService) {
         this.objectMapper = objectMapper;
         this.flightRecordService = flightRecordService;
         this.store = store;
         this.ksdWebSocketHandler = ksdWebSocketHandler;
+        this.controlService = controlService;
     }
 
     /** サーバからの通知（SSE）は使わない */
@@ -152,10 +155,13 @@ public class McpController {
         serverInfo.put("name", "keplerian-telemetry");
         serverInfo.put("version", "1.0.0");
         result.put("instructions", """
-                Reads the flight state of Keplerian Space Discovery (KSD). KSD must be running and connected to this server.
+                Reads the flight state of Keplerian Space Discovery (KSD) and controls time and selection. KSD must be running and connected to this server.
                 Time series are written to files on this machine: call save_flight_record, then read samples.csv / events.csv / parts.json in the returned directory.
                 Column meanings and units are in the KSD repository's Docs/FlightRecorder.md (same names as the CSV columns).
-                Use list_objects to map objectId to names.""");
+                Use list_objects to map objectId to names.
+                Only operations a player can do on screen are available. Commands act on the selected craft; use select_object to switch.
+                time_skip and wait return only when they finish (can take minutes of real time); their result includes the flight state at that moment.
+                Units: m, m/s, s, deg. Game time is seconds (Unix time).""");
         return result;
     }
 
@@ -174,7 +180,22 @@ public class McpController {
                     "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"How many seconds back (real time). 0 or omitted = everything kept (up to 5 minutes).\"}}}"),
             new Tool("save_flight_record",
                     "Fetches the flight record (per-frame time series) of the last N seconds from KSD and writes samples.csv, events.csv and parts.json to a new folder on this machine. Returns the folder path and a summary. Read the files to analyse the flight.",
-                    "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"How many seconds back (real time). 0 or omitted = everything kept (up to 5 minutes).\"}}}"));
+                    "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"How many seconds back (real time). 0 or omitted = everything kept (up to 5 minutes).\"}}}"),
+            new Tool("get_orbit",
+                    "Returns the orbit of an object (default: the selected craft): parent body, semi-major axis, eccentricity, inclination, node, argument of periapsis, mean anomaly, periapsis/apoapsis altitude above the parent's surface, period, time to periapsis/apoapsis, whether it is in orbit (periapsis above the Karman line), and the next SOI change if the predicted path enters another body's SOI. Hyperbolic orbits have null apoapsis/period.",
+                    "{\"type\":\"object\",\"properties\":{\"objectId\":{\"type\":\"integer\",\"description\":\"Object id from list_objects. Omit for the selected craft.\"}}}"),
+            new Tool("select_object",
+                    "Selects an object (craft or body), as clicking it on screen does. Other commands act on the selected craft.",
+                    "{\"type\":\"object\",\"properties\":{\"objectId\":{\"type\":\"integer\"}},\"required\":[\"objectId\"]}"),
+            new Tool("set_time_ratio",
+                    "Sets the time acceleration ratio (1 = real time, 0 = pause). The game clamps it to the current limit (x1 near the ground or near other craft, x4 during powered flight in the atmosphere, etc.); the result has the applied ratio and the limit. Fails while a time_skip is running.",
+                    "{\"type\":\"object\",\"properties\":{\"ratio\":{\"type\":\"number\"}},\"required\":[\"ratio\"]}"),
+            new Tool("time_skip",
+                    "Fast-forwards like the game's time skip buttons and returns when it ends. It stops a little before the target (60 s before periapsis/apoapsis/nodes, 6000 s before an SOI change, 60 s before a maneuver burn starts). reached=false with reason noTarget means there is no such point (e.g. no apoapsis on a hyperbola, no maneuver, no SOI change ahead).",
+                    "{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"Periapsis\",\"Apoapsis\",\"AscendingNode\",\"DescendingNode\",\"SOI\",\"Maneuver\",\"Seconds\"]},\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to skip when target is Seconds.\"},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600). The skip itself continues.\"}},\"required\":[\"target\"]}"),
+            new Tool("wait",
+                    "Waits without changing time acceleration until the given game seconds pass or one of the events happens to the selected craft (also ends on its explosion). Event names: flight recorder event types (Explosion, SoiChange, Landed, ObjectEnter, ObjectLeave, PartsChanged) or flight log events (LiftOff, MaxQ, BoosterJettison, StageSeparation, FairingDeployment, EngineIgnition, EngineCutoff, OrbitInsertion).",
+                    "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to wait.\"},\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600).\"}}}"));
 
     private ObjectNode listTools() throws Exception {
         ObjectNode result = objectMapper.createObjectNode();
@@ -199,9 +220,14 @@ public class McpController {
                 case "get_flight_state" -> flightRecordService.getFlightState();
                 case "get_flight_events" -> flightRecordService.getFlightEvents(seconds);
                 case "save_flight_record" -> flightRecordService.saveFlightRecord(seconds);
+                case "get_orbit" -> controlService.getOrbit(arguments.path("objectId").canConvertToLong() ? arguments.path("objectId").asLong() : null);
+                case "select_object" -> commandResult(controlService.selectObject(arguments.path("objectId").asLong()));
+                case "set_time_ratio" -> commandResult(controlService.setTimeRatio(arguments.path("ratio").asDouble()));
+                case "time_skip" -> controlService.timeSkip(arguments.path("target").asText(""), optionalDouble(arguments, "seconds"), optionalDouble(arguments, "timeout"));
+                case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));
                 default -> throw new IllegalArgumentException("Unknown tool: " + name);
             };
-        } catch (FlightRecordException e) {
+        } catch (KsdRequestException e) {
             // ツールの失敗は JSON-RPC のエラーではなく isError の結果で返す（モデルが理由を読めるように）
             return toolResult(e.getMessage(), true);
         }
@@ -237,6 +263,24 @@ public class McpController {
             }
         }
         return result;
+    }
+
+    /** 指令が受け付けられなかった（ok=false）ときはツールの失敗にする */
+    private static ObjectNode commandResult(ObjectNode result) {
+        if (!result.path("ok").asBoolean(false)) {
+            throw new KsdRequestException(org.springframework.http.HttpStatus.CONFLICT, "KSD: " + result.path("reason").asText("rejected"));
+        }
+        return result;
+    }
+
+    private static Double optionalDouble(JsonNode arguments, String field) {
+        return arguments.path(field).isNumber() ? arguments.path(field).asDouble() : null;
+    }
+
+    private static List<String> stringList(JsonNode array) {
+        List<String> values = new java.util.ArrayList<>();
+        array.forEach(value -> values.add(value.asText()));
+        return values;
     }
 
     private ObjectNode toolResult(String text, boolean isError) {

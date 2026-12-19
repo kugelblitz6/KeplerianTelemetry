@@ -1,0 +1,84 @@
+package net.keplerian.telemetry.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import net.keplerian.telemetry.control.ControlService;
+import net.keplerian.telemetry.flightrecord.KsdRequestException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 外部から KSD を操作する REST API（KSD 側の Docs/ExternalControl.md 段階3）。MCP（/mcp）と同じ指令を REST でも使えるようにする
+ */
+@RestController
+@RequestMapping("/api/control")
+public class ControlRestController {
+
+    private final ControlService service;
+
+    public ControlRestController(ControlService service) {
+        this.service = service;
+    }
+
+    /** body: {"ratio": 100}。受け付けられなければ（早送り中など）409 */
+    @PostMapping("/time-ratio")
+    public ResponseEntity<ObjectNode> setTimeRatio(@RequestBody JsonNode body) {
+        if (!body.path("ratio").isNumber()) {
+            throw new KsdRequestException(HttpStatus.BAD_REQUEST, "ratio is required");
+        }
+        return commandResult(service.setTimeRatio(body.path("ratio").asDouble()));
+    }
+
+    /** body: {"target": "Apoapsis", "seconds": 600, "timeout": 600}。早送りが終わるまで待って TimeSkipResult を返す */
+    @PostMapping("/time-skip")
+    public ObjectNode timeSkip(@RequestBody JsonNode body) {
+        return service.timeSkip(body.path("target").asText(""), optionalDouble(body, "seconds"), optionalDouble(body, "timeout"));
+    }
+
+    /** body: {"seconds": 60, "events": ["OrbitInsertion"], "timeout": 600}。どちらかを満たすまで待って WaitResult を返す */
+    @PostMapping("/wait")
+    public ObjectNode waitFor(@RequestBody JsonNode body) {
+        List<String> events = new ArrayList<>();
+        body.path("events").forEach(event -> events.add(event.asText()));
+        return service.waitFor(optionalDouble(body, "seconds"), events, optionalDouble(body, "timeout"));
+    }
+
+    /** body: {"objectId": 100008}。見つからなければ 409 */
+    @PostMapping("/select")
+    public ResponseEntity<ObjectNode> selectObject(@RequestBody JsonNode body) {
+        if (!body.path("objectId").canConvertToLong()) {
+            throw new KsdRequestException(HttpStatus.BAD_REQUEST, "objectId is required");
+        }
+        return commandResult(service.selectObject(body.path("objectId").asLong()));
+    }
+
+    /** 軌道要素と近点・遠点など。objectId を省けば選択中の機体 */
+    @GetMapping("/orbit")
+    public ObjectNode getOrbit(@RequestParam(required = false) Long objectId) {
+        return service.getOrbit(objectId);
+    }
+
+    private static ResponseEntity<ObjectNode> commandResult(ObjectNode result) {
+        return ResponseEntity.status(result.path("ok").asBoolean(false) ? HttpStatus.OK : HttpStatus.CONFLICT).body(result);
+    }
+
+    private static Double optionalDouble(JsonNode body, String field) {
+        return body.path(field).isNumber() ? body.path(field).asDouble() : null;
+    }
+
+    @ExceptionHandler(KsdRequestException.class)
+    public ResponseEntity<Map<String, String>> handle(KsdRequestException e) {
+        return ResponseEntity.status(e.getStatus()).body(Map.of("error", e.getMessage()));
+    }
+}
