@@ -315,7 +315,7 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 
 ### 外部からの操作のメッセージ
 
-[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上、マニューバの指令は 5 以上、手動操縦と Subscribe は 6 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
+[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上、マニューバの指令は 5 以上、手動操縦と Subscribe は 6 以上、設計は 7 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
 仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a〜3d の詳細）。
 
 | 方向 | `messageType` | 内容 |
@@ -339,6 +339,9 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 | サーバ → KSD | `CommandReleaseInputs` | `{ "requestId": "..." }` 外部からの入力をすべて0に戻す |
 | サーバ → KSD | `Subscribe` | `{ "requestId": "...", "rate": 10, "fields": ["altitude", "speed"] }`（最大20回/秒。`rate` 0 で止める） |
 | KSD → サーバ | `FlightSample` | `{ "objectId": ..., "fields": [...], "values": [...] }`（選択中の機体の飛行記録の最新の行） |
+| サーバ → KSD | `QueryPartsCatalog` | `{ "requestId": "...", "kind": "rocket" }`（`kind` は省略可。応答は `PartsCatalog { techLevel, scienceLevel, parts }`） |
+| サーバ → KSD | `CommandSaveDesign` | `{ "requestId": "...", "name": "...", "kind": "rocket", "stages": [[{ "part": "Engine-D2" }, ...], ...] }`（書き方は `Docs/ExternalControl.md` の「段階3e-1 の詳細」。応答の `CommandResult` に `id`、各パーツの位置、`warnings`） |
+| サーバ → KSD | `QueryDesigns` | `{ "requestId": "...", "kind": "payload" }`（`kind` は省略可。応答は `Designs { designs }`） |
 | サーバ → KSD | `CommandExecuteManeuver` | `{ "requestId": "...", "enable": true }`（応答の `CommandResult` に `autoPilot` と `sas`） |
 | KSD → サーバ | `CommandResult` | `{ "requestId": "...", "ok": true, "reason": "...", "frame": 123, ... }`（`CommandSetTimeRatio` では `ratio` と `maxRatio` も） |
 | KSD → サーバ | `TimeSkipResult` / `WaitResult` | `{ "requestId": "...", "reached": true, "reason": "reached", "frame": 123, "gameTime": ..., "event": {...}, "state": {...} }` |
@@ -538,6 +541,9 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 | POST | `/api/control/rotation` | `{"pitch": 0.5, "duration": 2}` | 回転（-1〜1。キーを押しているのと同じ）。時間加速中は効かない |
 | POST | `/api/control/translation` | `{"x": 1, "duration": 5}` | RCS の並進（-1〜1） |
 | POST | `/api/control/release-inputs` | なし | 外部からの入力をすべて0に戻す |
+| GET | `/api/control/parts?kind=rocket` | なし | 使えるパーツの一覧（今の技術レベルで VAB・ペイロード工場の画面に出るもの） |
+| GET | `/api/control/designs?kind=rocket` | なし | 保存済みの設計の一覧（今のゲームのもの） |
+| POST | `/api/control/designs` | `{"name": "...", "kind": "rocket", "stages": [[...], ...]}` | 機体の設計を VAB の設計として保存する。段の境目のデカプラ抜け・使えないパーツなどは 409 |
 | DELETE | `/api/control/maneuvers` | なし | マニューバを消す。無い・噴射中なら 409 |
 
 - 指令が受け付けられなかった（`ok: false`）ときは 409。KSD が未接続なら 503、応答が無ければ 504、KSD が `Error` を返したら 400
@@ -549,7 +555,7 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 
 自作の制御プログラムは `ws://localhost:8080/ws/control` につなぐ。
 
-- KSD と同じ形の指令（`Command〇〇`、`QueryOrbit`、`QueryLaunchParameters`、`QueryManeuvers`）を JSON で送ると、KSD へ中継して応答を返す。応答の `requestId` はプログラムが付けたもの。失敗は `{ "messageType": "Error", "requestId": "...", "reason": "..." }`
+- KSD と同じ形の指令（`Command〇〇`、`QueryOrbit`、`QueryLaunchParameters`、`QueryManeuvers`、`QueryPartsCatalog`、`QueryDesigns`）を JSON で送ると、KSD へ中継して応答を返す。応答の `requestId` はプログラムが付けたもの。失敗は `{ "messageType": "Error", "requestId": "...", "reason": "..." }`
 - `{ "messageType": "Subscribe", "requestId": "...", "rate": 10, "fields": ["gameTime", "altitude"] }` で、選択中の機体の状態を `FlightSample` で送り続ける（最大20回/秒、`rate` 0 で止める。`fields` を省けば全部）。列名は飛行記録の samples.csv と同じ
 - プログラムがすべて切れたら、外部からの入力をすべて0に戻す
 - ブラウザ上のページからは、`Origin` が localhost のものだけつなげる
@@ -589,6 +595,9 @@ claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
 | `set_rotation` | `pitch`, `yaw`, `roll`, `duration` | `POST /api/control/rotation` と同じ（`duration` は必須） |
 | `set_translation` | `x`, `y`, `z`, `duration` | `POST /api/control/translation` と同じ（`duration` は必須） |
 | `release_inputs` | なし | `POST /api/control/release-inputs` と同じ |
+| `list_parts` | `kind` | `GET /api/control/parts` と同じ |
+| `list_designs` | `kind` | `GET /api/control/designs` と同じ |
+| `save_design` | `name`, `description`, `kind`, `stages` | `POST /api/control/designs` と同じ |
 | `delete_maneuver` | なし | `DELETE /api/control/maneuvers` と同じ |
 
 - ファイルはサーバの PC に書かれるので、MCP クライアントが同じ PC で動いていればそのまま読める

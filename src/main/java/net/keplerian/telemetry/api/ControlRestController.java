@@ -112,6 +112,24 @@ public class ControlRestController {
         return commandResult(service.executeManeuver(body.path("enable").asBoolean()));
     }
 
+    /** 使えるパーツの一覧。kind=rocket / payload で絞れる */
+    @GetMapping("/parts")
+    public ObjectNode getPartsCatalog(@RequestParam(required = false) String kind) {
+        return service.getPartsCatalog(kind);
+    }
+
+    /** 保存済みの設計の一覧。kind=rocket / payload で絞れる */
+    @GetMapping("/designs")
+    public ObjectNode getDesigns(@RequestParam(required = false) String kind) {
+        return service.getDesigns(kind);
+    }
+
+    /** body: {"name": "...", "kind": "rocket", "stages": [[{"part": "..."}, ...], ...]}。名前の重なり・パーツの誤りなどで断られたら 409 */
+    @PostMapping("/designs")
+    public ResponseEntity<ObjectNode> saveDesign(@RequestBody JsonNode body) {
+        return commandResult(service.saveDesign(body));
+    }
+
     /** マニューバが無い、噴射中なら 409 */
     @DeleteMapping("/maneuvers")
     public ResponseEntity<ObjectNode> deleteManeuver() {

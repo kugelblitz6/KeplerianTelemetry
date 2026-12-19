@@ -235,6 +235,15 @@ public class McpController {
             new Tool("release_inputs",
                     "Stops all manual inputs (throttle 0, no rotation, no translation) given by set_throttle / set_rotation / set_translation.",
                     "{\"type\":\"object\",\"properties\":{}}"),
+            new Tool("list_parts",
+                    "Lists the parts available now (those the VAB / payload factory screens show at the current tech and science level). For each: rowName (use it in save_design), display name, type, kind (rocket = VAB, payload = payload factory), radialOnly (can only be attached to a side), length and diameter (m), dryMass and propellant (kg), thrust (N, vacuum and sea level) and isp (s) for engines, cost, and bottom/top: the extent along the long axis from the part's origin (m), which save_design uses to stack parts end to end.",
+                    "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"rocket\",\"payload\"]}}}"),
+            new Tool("list_designs",
+                    "Lists the saved vehicle designs of the current game (the same list as the VAB and launch preparation screens): id, name, description, kind (rocket / payload), launchCount, totalCost and totalMass (kg).",
+                    "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"rocket\",\"payload\"]}}}"),
+            new Tool("save_design",
+                    "Saves a vehicle design as a VAB design (the player can open it in the VAB; designs cannot be overwritten or deleted from outside, so use a new name). kind rocket (VAB parts) or payload (payload factory parts, one stage). stages: an array of stages, first burning stage first; each stage lists its parts bottom to top, and parts are stacked end to end along the long axis. Every stage of a rocket except the last must end with a decoupler (type Decoupler) at its top, because stages are divided by decouplers as in the VAB. A part object: part (rowName from list_parts), optional invert (upside down), roll (deg about the long axis). Side attachment (boosters, solar panels, legs): give parent (0-based index of an earlier part in the same stage), count (copies spaced evenly around), angle (deg of the first copy), align (bottom or top: matches the parent's bottom or top end) and offset (m, up is positive); side parts are not counted in the stack. A part with location ([x, y, z] m; x up along the axis, origin at the bottom of the first part) and optional rotation ({pitch, yaw, roll}) is placed there as is. Returns the id, mass, cost, height, each part's position, and warnings for coordinate-placed parts that overlap or float.",
+                    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"enum\":[\"rocket\",\"payload\"]},\"stages\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"part\":{\"type\":\"string\"},\"invert\":{\"type\":\"boolean\"},\"roll\":{\"type\":\"number\"},\"parent\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"},\"angle\":{\"type\":\"number\"},\"align\":{\"type\":\"string\",\"enum\":[\"bottom\",\"top\"]},\"offset\":{\"type\":\"number\"},\"location\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}},\"rotation\":{\"type\":\"object\"}},\"required\":[\"part\"]}}}},\"required\":[\"name\",\"kind\",\"stages\"]}"),
             new Tool("delete_maneuver",
                     "Deletes the maneuver of the selected craft. Fails if there is none or it is burning.",
                     "{\"type\":\"object\",\"properties\":{}}"));
@@ -279,6 +288,9 @@ public class McpController {
                 case "set_translation" -> commandResult(controlService.setManualInput("CommandSetTranslation", net.keplerian.telemetry.api.ControlRestController.pick(arguments, "x", "y", "z"), requiredDuration(arguments)));
                 case "release_inputs" -> commandResult(controlService.releaseInputs());
                 case "delete_maneuver" -> commandResult(controlService.deleteManeuver());
+                case "list_parts" -> controlService.getPartsCatalog(optionalString(arguments, "kind"));
+                case "list_designs" -> controlService.getDesigns(optionalString(arguments, "kind"));
+                case "save_design" -> commandResult(controlService.saveDesign(arguments));
                 case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));
                 default -> throw new IllegalArgumentException("Unknown tool: " + name);
             };
@@ -334,6 +346,10 @@ public class McpController {
             throw new KsdRequestException(org.springframework.http.HttpStatus.BAD_REQUEST, "duration (game seconds, > 0) is required");
         }
         return arguments.path("duration").asDouble();
+    }
+
+    private static String optionalString(JsonNode arguments, String field) {
+        return arguments.path(field).isTextual() ? arguments.path(field).asText() : null;
     }
 
     private static Double optionalDouble(JsonNode arguments, String field) {

@@ -204,6 +204,32 @@ public class ControlService {
         return request(messageType, params, commandTimeoutSeconds);
     }
 
+    /** 使えるパーツの一覧（今の技術レベルで VAB・ペイロード工場の画面に出るもの）。kind は rocket / payload、null なら両方 */
+    public ObjectNode getPartsCatalog(String kind) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (kind != null) {
+            params.put("kind", kind);
+        }
+        return request("QueryPartsCatalog", params, commandTimeoutSeconds);
+    }
+
+    /** 機体の設計を VAB の設計として保存する。design は {name, description?, kind, stages | parts}（Docs/ExternalControl.md「機体の設計」） */
+    public ObjectNode saveDesign(JsonNode design) {
+        ObjectNode params = design.isObject() ? ((ObjectNode) design).deepCopy() : objectMapper.createObjectNode();
+        params.remove("messageType");
+        params.remove("requestId");
+        return request("CommandSaveDesign", params, commandTimeoutSeconds);
+    }
+
+    /** 保存済みの設計の一覧（今のゲームのもの）。kind は rocket / payload、null なら両方 */
+    public ObjectNode getDesigns(String kind) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (kind != null) {
+            params.put("kind", kind);
+        }
+        return request("QueryDesigns", params, commandTimeoutSeconds);
+    }
+
     /** 外部からの入力をすべて0に戻す */
     public ObjectNode releaseInputs() {
         return request("CommandReleaseInputs", objectMapper.createObjectNode(), commandTimeoutSeconds);
