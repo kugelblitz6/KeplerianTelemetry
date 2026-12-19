@@ -315,8 +315,8 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 
 ### 外部からの操作のメッセージ
 
-[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える。要求と応答の `requestId` は飛行記録と同じ扱い。
-仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a の詳細）。
+[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
+仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a・3b の詳細）。
 
 | 方向 | `messageType` | 内容 |
 |---|---|---|
@@ -325,8 +325,14 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 | サーバ → KSD | `CommandWait` | `{ "requestId": "...", "seconds": 60, "events": ["OrbitInsertion"], "timeout": 600 }` |
 | サーバ → KSD | `CommandSelectObject` | `{ "requestId": "...", "objectId": 100008, "control": true }`（応答の `CommandResult` に `controlRequested`） |
 | サーバ → KSD | `QueryOrbit` | `{ "requestId": "...", "objectId": 100008 }`（`objectId` を省けば選択中の機体） |
+| サーバ → KSD | `CommandStartAutoLaunch` | `{ "requestId": "...", "parameters": { "targetApAlt": 300000, ... }, "control": true }` |
+| サーバ → KSD | `QueryLaunchParameters` | `{ "requestId": "..." }`（応答は `LaunchParameters`） |
+| サーバ → KSD | `CommandStage` | `{ "requestId": "..." }` |
+| サーバ → KSD | `CommandSetSas` | `{ "requestId": "...", "mode": "Prograde", "horizontal": true }` |
+| サーバ → KSD | `CommandSetAutoPilot` | `{ "requestId": "...", "enable": false }` |
 | KSD → サーバ | `CommandResult` | `{ "requestId": "...", "ok": true, "reason": "...", "frame": 123, ... }`（`CommandSetTimeRatio` では `ratio` と `maxRatio` も） |
 | KSD → サーバ | `TimeSkipResult` / `WaitResult` | `{ "requestId": "...", "reached": true, "reason": "reached", "frame": 123, "gameTime": ..., "event": {...}, "state": {...} }` |
+| KSD → サーバ | `LaunchParameters` | `{ "requestId": "...", "objectId": ..., "parameters": {...}, "autoPilot": true, "launchPhase": "GravityTurn", "onPad": false, "countingDown": false, "sas": "Hold", "horizontal": false }` |
 | KSD → サーバ | `Orbit` | `{ "requestId": "...", "objectId": ..., "semimajorAxis": ..., "eccentricity": ..., "periapsisAltitude": ..., "apoapsisAltitude": ..., "nextSoi": ... }` |
 
 ---
@@ -510,15 +516,21 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 | POST | `/api/control/wait` | `{"seconds": 60, "events": ["OrbitInsertion"], "timeout": 600}` | 時間加速を変えずに、ゲーム内時刻で `seconds` 秒経つか、選択中の機体に `events` のどれかが起きるまで待つ（爆発でも終わる） |
 | POST | `/api/control/select` | `{"objectId": 100008, "control": true}` | 選択する機体（天体も可）を切り替える。操作できる機体なら、SPACE CRAFT CONTROL ボタンと同じく操作パネルも開く（`control: false` で開かない） |
 | GET | `/api/control/orbit` | `?objectId=100008`（省略可） | 軌道要素、近点・遠点の高度、周期、近点・遠点までの時間、次の SOI |
+| POST | `/api/control/auto-launch` | `{"parameters": {"targetApAlt": 300000, "azimuth": 90}, "control": true}` | 射点の選択中の機体で自動打ち上げを始める（画面の「打上」と同じカウントダウンからリフトオフ）。省いた項目は打上準備の画面で決めた値のまま。すぐ返るので、`wait` で `OrbitInsertion` などを待つ（`countDown` が 0 なら応答の時点でリフトオフ済みで、`LiftOff` は待っても拾えない） |
+| GET | `/api/control/launch-parameters` | なし | 打ち上げパラメータ、自動操縦の入・切、フェーズ、射点にいるか、カウントダウン中か、SAS |
+| POST | `/api/control/stage` | なし | 次のステージへ（ブースターが先）。分離するものが無ければ 409 |
+| POST | `/api/control/sas` | `{"mode": "Prograde", "horizontal": true}` | SAS をその状態にする。`mode` は `Off` / `Hold` / `Prograde` / `Retrograde` / `Normal` / `Antinormal` / `RadialOut` / `RadialIn` / `Target` / `Antitarget` / `Maneuver` |
+| POST | `/api/control/auto-pilot` | `{"enable": false}` | 自動操縦の入・切 |
 
 - 指令が受け付けられなかった（`ok: false`）ときは 409。KSD が未接続なら 503、応答が無ければ 504、KSD が `Error` を返したら 400
+- 打ち上げパラメータの項目（`targetApAlt`、`targetPeAlt`、`azimuth`、`turnStartAlt`、`turnEndAlt`、`initialPitch`、`apLimitAlt`、`peLimitAlt`、`forceFirstStageSeparation`）は打上準備の画面と同じ。単位は m と度
 - `time-skip` と `wait` の結果の `reached` / `reason` の意味と、`events` に書ける名前は `Docs/ExternalControl.md` を参照。結果の `state` は `GET /api/flight-state` と同じ形
 
 ---
 
 ## MCP サーバ
 
-`http://localhost:8080/mcp` で MCP サーバ（Streamable HTTP）として動く。Claude Code などの MCP クライアントから、KSD の飛行記録を読み、時間と選択を操作できる。
+`http://localhost:8080/mcp` で MCP サーバ（Streamable HTTP）として動く。Claude Code などの MCP クライアントから、KSD の飛行記録を読み、時間・選択・自動操縦を操作できる。
 
 Claude Code に登録する例:
 
@@ -537,6 +549,11 @@ claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
 | `set_time_ratio` | `ratio` | `POST /api/control/time-ratio` と同じ |
 | `time_skip` | `target`, `seconds`, `timeout` | `POST /api/control/time-skip` と同じ |
 | `wait` | `seconds`, `events`, `timeout` | `POST /api/control/wait` と同じ |
+| `start_auto_launch` | `parameters`, `control` | `POST /api/control/auto-launch` と同じ |
+| `get_launch_parameters` | なし | `GET /api/control/launch-parameters` と同じ |
+| `stage` | なし | `POST /api/control/stage` と同じ |
+| `set_sas` | `mode`, `horizontal` | `POST /api/control/sas` と同じ |
+| `set_auto_pilot` | `enable` | `POST /api/control/auto-pilot` と同じ |
 
 - ファイルはサーバの PC に書かれるので、MCP クライアントが同じ PC で動いていればそのまま読める
 - 指令が受け付けられなかったときや KSD の応答が無いときは、ツールの結果を `isError: true` にして理由を返す

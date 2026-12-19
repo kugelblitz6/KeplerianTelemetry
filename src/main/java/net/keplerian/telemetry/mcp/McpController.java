@@ -155,11 +155,12 @@ public class McpController {
         serverInfo.put("name", "keplerian-telemetry");
         serverInfo.put("version", "1.0.0");
         result.put("instructions", """
-                Reads the flight state of Keplerian Space Discovery (KSD) and controls time and selection. KSD must be running and connected to this server.
+                Reads the flight state of Keplerian Space Discovery (KSD) and controls time, selection and the autopilot. KSD must be running and connected to this server.
                 Time series are written to files on this machine: call save_flight_record, then read samples.csv / events.csv / parts.json in the returned directory.
                 Column meanings and units are in the KSD repository's Docs/FlightRecorder.md (same names as the CSV columns).
                 Use list_objects to map objectId to names.
                 Only operations a player can do on screen are available. Commands act on the selected craft; use select_object to switch.
+                To fly a launch: put a rocket on the pad in the game (the player does this for now), then start_auto_launch, and wait for OrbitInsertion.
                 time_skip and wait return only when they finish (can take minutes of real time); their result includes the flight state at that moment.
                 Units: m, m/s, s, deg. Game time is seconds (Unix time).""");
         return result;
@@ -195,7 +196,22 @@ public class McpController {
                     "{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"Periapsis\",\"Apoapsis\",\"AscendingNode\",\"DescendingNode\",\"SOI\",\"Maneuver\",\"Seconds\"]},\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to skip when target is Seconds.\"},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600). The skip itself continues.\"}},\"required\":[\"target\"]}"),
             new Tool("wait",
                     "Waits without changing time acceleration until the given game seconds pass or one of the events happens to the selected craft (also ends on its explosion). Event names: flight recorder event types (Explosion, SoiChange, Landed, ObjectEnter, ObjectLeave, PartsChanged) or flight log events (LiftOff, MaxQ, BoosterJettison, StageSeparation, FairingDeployment, EngineIgnition, EngineCutoff, OrbitInsertion).",
-                    "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to wait.\"},\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600).\"}}}"));
+                    "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to wait.\"},\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600).\"}}}"),
+            new Tool("start_auto_launch",
+                    "Starts the automatic launch of the selected craft on the launch pad, as the game's launch button does: countdown, then lift-off at full throttle under the autopilot. Parameters not given keep the values set on the launch preparation screen. Returns at once (the countdown runs in real time; countDown in the result, 0 means it has already lifted off). To follow it, wait for a later event such as [\"OrbitInsertion\"] (wait only sees events after it starts, so LiftOff is missed when countDown is 0). Fails if the selected craft is not on the pad.",
+                    "{\"type\":\"object\",\"properties\":{\"parameters\":{\"type\":\"object\",\"properties\":{\"targetApAlt\":{\"type\":\"number\",\"description\":\"Target apoapsis altitude (m).\"},\"targetPeAlt\":{\"type\":\"number\",\"description\":\"Target periapsis altitude (m).\"},\"azimuth\":{\"type\":\"number\",\"description\":\"Azimuth of the plane the thrust is kept in (deg, 90 = east). The Earth's rotation adds an eastward velocity, so 0 from the equator gives about 86.5 deg inclination.\"},\"turnStartAlt\":{\"type\":\"number\",\"description\":\"Gravity turn start altitude (m).\"},\"turnEndAlt\":{\"type\":\"number\",\"description\":\"Gravity turn end altitude (m).\"},\"initialPitch\":{\"type\":\"number\",\"description\":\"Initial pitch-over from vertical at the turn start (deg).\"},\"apLimitAlt\":{\"type\":\"number\",\"description\":\"Maximum apoapsis altitude (m).\"},\"peLimitAlt\":{\"type\":\"number\",\"description\":\"Minimum periapsis altitude (m).\"},\"forceFirstStageSeparation\":{\"type\":\"boolean\",\"description\":\"Separate the first stage when the target apoapsis is reached.\"}}},\"control\":{\"type\":\"boolean\",\"description\":\"Open the control panel after lift-off (default true).\"}}}"),
+            new Tool("get_launch_parameters",
+                    "Returns the selected craft's launch parameters (same names as start_auto_launch), whether the autopilot is on, the launch phase (InitialBoost, GravityTurn, ApAdjustment, InertialNavigation, PeAdjustment, Orbital), whether it is on the pad or counting down, and the SAS mode.",
+                    "{\"type\":\"object\",\"properties\":{}}"),
+            new Tool("stage",
+                    "Separates the next stage of the selected craft (boosters first), as the STAGE SEPARATION button does. Fails if there is nothing to separate.",
+                    "{\"type\":\"object\",\"properties\":{}}"),
+            new Tool("set_sas",
+                    "Sets the SAS of the selected craft to the given state (sending the same mode twice keeps it on, unlike the toggle buttons). Off turns SAS off; Hold keeps the current attitude; the others point the craft.",
+                    "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"Off\",\"Hold\",\"Prograde\",\"Retrograde\",\"Normal\",\"Antinormal\",\"RadialOut\",\"RadialIn\",\"Target\",\"Antitarget\",\"Maneuver\"]},\"horizontal\":{\"type\":\"boolean\",\"description\":\"Also turn the HORIZONTAL (roll level) hold on or off. Omit to leave it.\"}},\"required\":[\"mode\"]}"),
+            new Tool("set_auto_pilot",
+                    "Turns the autopilot of the selected craft on or off, as the AUTO PILOT button does. Turning it off during a launch stops the launch guidance.",
+                    "{\"type\":\"object\",\"properties\":{\"enable\":{\"type\":\"boolean\"}},\"required\":[\"enable\"]}"));
 
     private ObjectNode listTools() throws Exception {
         ObjectNode result = objectMapper.createObjectNode();
@@ -224,6 +240,11 @@ public class McpController {
                 case "select_object" -> commandResult(controlService.selectObject(arguments.path("objectId").asLong(), arguments.path("control").isBoolean() ? arguments.path("control").asBoolean() : null));
                 case "set_time_ratio" -> commandResult(controlService.setTimeRatio(arguments.path("ratio").asDouble()));
                 case "time_skip" -> controlService.timeSkip(arguments.path("target").asText(""), optionalDouble(arguments, "seconds"), optionalDouble(arguments, "timeout"));
+                case "start_auto_launch" -> commandResult(controlService.startAutoLaunch(arguments.path("parameters"), arguments.path("control").isBoolean() ? arguments.path("control").asBoolean() : null));
+                case "get_launch_parameters" -> controlService.getLaunchParameters();
+                case "stage" -> commandResult(controlService.stage());
+                case "set_sas" -> commandResult(controlService.setSas(arguments.path("mode").asText(""), arguments.path("horizontal").isBoolean() ? arguments.path("horizontal").asBoolean() : null));
+                case "set_auto_pilot" -> commandResult(controlService.setAutoPilot(arguments.path("enable").asBoolean()));
                 case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));
                 default -> throw new IllegalArgumentException("Unknown tool: " + name);
             };

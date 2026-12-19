@@ -112,6 +112,50 @@ public class ControlService {
         return request("QueryOrbit", params, commandTimeoutSeconds);
     }
 
+    /**
+     * 射点の選択中の機体で自動打ち上げを始める（画面の「打上」と同じカウントダウンからリフトオフ）
+     *
+     * @param parameters 打ち上げパラメータ（省いた項目は今の値）。null なら全部今の値
+     * @param control    リフトオフしたら操作パネルを開くか（null なら KSD の既定＝開く）
+     */
+    public ObjectNode startAutoLaunch(JsonNode parameters, Boolean control) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (parameters != null && parameters.isObject()) {
+            params.set("parameters", parameters);
+        }
+        if (control != null) {
+            params.put("control", control);
+        }
+        return request("CommandStartAutoLaunch", params, commandTimeoutSeconds);
+    }
+
+    /** 選択中の機体の打ち上げパラメータ・自動操縦・フェーズ・SAS */
+    public ObjectNode getLaunchParameters() {
+        return request("QueryLaunchParameters", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /** 次のステージへ（画面の STAGE SEPARATION と同じ） */
+    public ObjectNode stage() {
+        return request("CommandStage", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /** SAS をその状態にする。mode は Off / Hold / Prograde など。horizontal は null なら変えない */
+    public ObjectNode setSas(String mode, Boolean horizontal) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("mode", mode);
+        if (horizontal != null) {
+            params.put("horizontal", horizontal);
+        }
+        return request("CommandSetSas", params, commandTimeoutSeconds);
+    }
+
+    /** 自動操縦の入・切 */
+    public ObjectNode setAutoPilot(boolean enable) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("enable", enable);
+        return request("CommandSetAutoPilot", params, commandTimeoutSeconds);
+    }
+
     private ObjectNode requestWait(String messageType, ObjectNode params, Double timeout) {
         double ksdTimeout = timeout != null && timeout > 0 ? timeout : DEFAULT_WAIT_TIMEOUT_SECONDS;
         params.put("timeout", ksdTimeout);

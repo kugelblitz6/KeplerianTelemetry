@@ -64,6 +64,36 @@ public class ControlRestController {
     }
 
     /** 軌道要素と近点・遠点など。objectId を省けば選択中の機体 */
+    /** body: {"parameters": {"targetApAlt": 300000, ...}, "control": true}。射点にいなければ 409 */
+    @PostMapping("/auto-launch")
+    public ResponseEntity<ObjectNode> startAutoLaunch(@RequestBody(required = false) JsonNode body) {
+        JsonNode safe = body != null ? body : com.fasterxml.jackson.databind.node.NullNode.getInstance();
+        return commandResult(service.startAutoLaunch(safe.path("parameters"), safe.path("control").isBoolean() ? safe.path("control").asBoolean() : null));
+    }
+
+    @GetMapping("/launch-parameters")
+    public ObjectNode getLaunchParameters() {
+        return service.getLaunchParameters();
+    }
+
+    /** 分離するものが無ければ 409 */
+    @PostMapping("/stage")
+    public ResponseEntity<ObjectNode> stage() {
+        return commandResult(service.stage());
+    }
+
+    /** body: {"mode": "Prograde", "horizontal": true} */
+    @PostMapping("/sas")
+    public ResponseEntity<ObjectNode> setSas(@RequestBody JsonNode body) {
+        return commandResult(service.setSas(body.path("mode").asText(""), body.path("horizontal").isBoolean() ? body.path("horizontal").asBoolean() : null));
+    }
+
+    /** body: {"enable": false} */
+    @PostMapping("/auto-pilot")
+    public ResponseEntity<ObjectNode> setAutoPilot(@RequestBody JsonNode body) {
+        return commandResult(service.setAutoPilot(body.path("enable").asBoolean()));
+    }
+
     @GetMapping("/orbit")
     public ObjectNode getOrbit(@RequestParam(required = false) Long objectId) {
         return service.getOrbit(objectId);
