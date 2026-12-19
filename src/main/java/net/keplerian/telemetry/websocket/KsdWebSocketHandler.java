@@ -83,6 +83,7 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
         send(session, QUERY_OBJECTS);
         log.debug("Sent QueryObjects to {}", session.getId());
         requestObjectList();
+        controlService.onConnected();
     }
 
     public void requestObjectList() {
@@ -140,6 +141,7 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
                 case "FlightRecordComplete" -> flightRecordService.onFlightRecordComplete(root);
                 case "FlightState", "FlightEvents" -> flightRecordService.onQueryResponse(root);
                 case "CommandResult", "TimeSkipResult", "WaitResult", "Orbit", "LaunchParameters", "Maneuvers" -> controlService.onResponse(root);
+                case "FlightSample"         -> controlService.onFlightSample(root);
                 case "Error"                -> {
                     flightRecordService.onError(root);
                     controlService.onError(root);

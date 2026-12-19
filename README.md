@@ -315,8 +315,8 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 
 ### 外部からの操作のメッセージ
 
-[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上、マニューバの指令は 5 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
-仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a・3b・3c の詳細）。
+[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上、マニューバの指令は 5 以上、手動操縦と Subscribe は 6 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
+仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a〜3d の詳細）。
 
 | 方向 | `messageType` | 内容 |
 |---|---|---|
@@ -333,6 +333,12 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 | サーバ → KSD | `CommandAddManeuver` | `{ "requestId": "...", "timeFromNow": 1800, "prograde": 100, "normal": 0, "zenith": 0 }`（`timeFromNow` の代わりに `executeTime` でも可。マニューバは画面と同じく1つまで。応答の `CommandResult` に `maneuver`） |
 | サーバ → KSD | `QueryManeuvers` | `{ "requestId": "..." }`（応答は `Maneuvers`） |
 | サーバ → KSD | `CommandDeleteManeuver` | `{ "requestId": "..." }` |
+| サーバ → KSD | `CommandSetThrottle` | `{ "requestId": "...", "value": 1.0, "duration": 30 }`（`duration` はゲーム内の秒。省けば実時間1秒新しい指令が来ないと0に戻る） |
+| サーバ → KSD | `CommandSetRotation` | `{ "requestId": "...", "pitch": 0.5, "yaw": 0, "roll": 0, "duration": 2 }`（-1〜1。キーを押しているのと同じ） |
+| サーバ → KSD | `CommandSetTranslation` | `{ "requestId": "...", "x": 1, "y": 0, "z": 0, "duration": 5 }`（-1〜1。RCS の並進） |
+| サーバ → KSD | `CommandReleaseInputs` | `{ "requestId": "..." }` 外部からの入力をすべて0に戻す |
+| サーバ → KSD | `Subscribe` | `{ "requestId": "...", "rate": 10, "fields": ["altitude", "speed"] }`（最大20回/秒。`rate` 0 で止める） |
+| KSD → サーバ | `FlightSample` | `{ "objectId": ..., "fields": [...], "values": [...] }`（選択中の機体の飛行記録の最新の行） |
 | サーバ → KSD | `CommandExecuteManeuver` | `{ "requestId": "...", "enable": true }`（応答の `CommandResult` に `autoPilot` と `sas`） |
 | KSD → サーバ | `CommandResult` | `{ "requestId": "...", "ok": true, "reason": "...", "frame": 123, ... }`（`CommandSetTimeRatio` では `ratio` と `maxRatio` も） |
 | KSD → サーバ | `TimeSkipResult` / `WaitResult` | `{ "requestId": "...", "reached": true, "reason": "reached", "frame": 123, "gameTime": ..., "event": {...}, "state": {...} }` |
@@ -528,11 +534,25 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 | POST | `/api/control/maneuvers` | `{"timeFromNow": 1800, "prograde": 100, "normal": 0, "zenith": 0}` | マニューバを作る（`executeTime` でも可）。ΔV は軌道座標系の m/s。画面と同じく1つまでで、すでにあれば 409 |
 | GET | `/api/control/maneuvers` | なし | マニューバの一覧（今は0件か1件。実施時刻、残り時間、ΔV、噴射時間、噴射後の軌道） |
 | POST | `/api/control/maneuvers/execute` | `{"enable": true}` | マニューバの自動実行の入・切（画面の実行ボタンと同じ。SAS をマニューバ方向にして自動操縦を入れる）。噴射が終わるとマニューバが消えて自動操縦が切れる。マニューバが無い・打ち上げ中なら 409 |
+| POST | `/api/control/throttle` | `{"value": 1.0, "duration": 30}` | スロットル（0〜1）。`duration`（ゲーム内の秒）を省けば実時間1秒で0に戻る。自動操縦中は 409 |
+| POST | `/api/control/rotation` | `{"pitch": 0.5, "duration": 2}` | 回転（-1〜1。キーを押しているのと同じ）。時間加速中は効かない |
+| POST | `/api/control/translation` | `{"x": 1, "duration": 5}` | RCS の並進（-1〜1） |
+| POST | `/api/control/release-inputs` | なし | 外部からの入力をすべて0に戻す |
 | DELETE | `/api/control/maneuvers` | なし | マニューバを消す。無い・噴射中なら 409 |
 
 - 指令が受け付けられなかった（`ok: false`）ときは 409。KSD が未接続なら 503、応答が無ければ 504、KSD が `Error` を返したら 400
 - 打ち上げパラメータの項目（`targetApAlt`、`targetPeAlt`、`azimuth`、`turnStartAlt`、`turnEndAlt`、`initialPitch`、`apLimitAlt`、`peLimitAlt`、`forceFirstStageSeparation`）は打上準備の画面と同じ。単位は m と度
 - `time-skip` と `wait` の結果の `reached` / `reason` の意味と、`events` に書ける名前は `Docs/ExternalControl.md` を参照。結果の `state` は `GET /api/flight-state` と同じ形
+
+
+### 制御プログラム用の WebSocket
+
+自作の制御プログラムは `ws://localhost:8080/ws/control` につなぐ。
+
+- KSD と同じ形の指令（`Command〇〇`、`QueryOrbit`、`QueryLaunchParameters`、`QueryManeuvers`）を JSON で送ると、KSD へ中継して応答を返す。応答の `requestId` はプログラムが付けたもの。失敗は `{ "messageType": "Error", "requestId": "...", "reason": "..." }`
+- `{ "messageType": "Subscribe", "requestId": "...", "rate": 10, "fields": ["gameTime", "altitude"] }` で、選択中の機体の状態を `FlightSample` で送り続ける（最大20回/秒、`rate` 0 で止める。`fields` を省けば全部）。列名は飛行記録の samples.csv と同じ
+- プログラムがすべて切れたら、外部からの入力をすべて0に戻す
+- ブラウザ上のページからは、`Origin` が localhost のものだけつなげる
 
 ---
 
@@ -565,6 +585,10 @@ claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
 | `add_maneuver` | `executeTime` / `timeFromNow`, `prograde`, `normal`, `zenith` | `POST /api/control/maneuvers` と同じ |
 | `list_maneuvers` | なし | `GET /api/control/maneuvers` と同じ |
 | `execute_maneuver` | `enable` | `POST /api/control/maneuvers/execute` と同じ |
+| `set_throttle` | `value`, `duration` | `POST /api/control/throttle` と同じ（`duration` は必須） |
+| `set_rotation` | `pitch`, `yaw`, `roll`, `duration` | `POST /api/control/rotation` と同じ（`duration` は必須） |
+| `set_translation` | `x`, `y`, `z`, `duration` | `POST /api/control/translation` と同じ（`duration` は必須） |
+| `release_inputs` | なし | `POST /api/control/release-inputs` と同じ |
 | `delete_maneuver` | なし | `DELETE /api/control/maneuvers` と同じ |
 
 - ファイルはサーバの PC に書かれるので、MCP クライアントが同じ PC で動いていればそのまま読める

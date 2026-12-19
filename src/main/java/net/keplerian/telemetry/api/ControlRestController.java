@@ -118,6 +118,30 @@ public class ControlRestController {
         return commandResult(service.deleteManeuver());
     }
 
+    /** body: {"value": 1.0, "duration": 30}。duration（ゲーム内の秒）を省けば、実時間で1秒新しい指令が来ないと0に戻る。自動操縦中は 409 */
+    @PostMapping("/throttle")
+    public ResponseEntity<ObjectNode> setThrottle(@RequestBody JsonNode body) {
+        return commandResult(service.setManualInput("CommandSetThrottle", pick(body, "value"), optionalDouble(body, "duration")));
+    }
+
+    /** body: {"pitch": 0.5, "yaw": 0, "roll": 0, "duration": 2}（-1〜1。キーを押しているのと同じ） */
+    @PostMapping("/rotation")
+    public ResponseEntity<ObjectNode> setRotation(@RequestBody JsonNode body) {
+        return commandResult(service.setManualInput("CommandSetRotation", pick(body, "pitch", "yaw", "roll"), optionalDouble(body, "duration")));
+    }
+
+    /** body: {"x": 1, "y": 0, "z": 0, "duration": 5}（-1〜1。RCS の並進） */
+    @PostMapping("/translation")
+    public ResponseEntity<ObjectNode> setTranslation(@RequestBody JsonNode body) {
+        return commandResult(service.setManualInput("CommandSetTranslation", pick(body, "x", "y", "z"), optionalDouble(body, "duration")));
+    }
+
+    /** 外部からの入力をすべて0に戻す */
+    @PostMapping("/release-inputs")
+    public ResponseEntity<ObjectNode> releaseInputs() {
+        return commandResult(service.releaseInputs());
+    }
+
     @GetMapping("/orbit")
     public ObjectNode getOrbit(@RequestParam(required = false) Long objectId) {
         return service.getOrbit(objectId);
@@ -125,6 +149,17 @@ public class ControlRestController {
 
     private static ResponseEntity<ObjectNode> commandResult(ObjectNode result) {
         return ResponseEntity.status(result.path("ok").asBoolean(false) ? HttpStatus.OK : HttpStatus.CONFLICT).body(result);
+    }
+
+    /** 数値の項目だけを写す（無い項目は送らず、KSD 側の既定にする） */
+    public static ObjectNode pick(JsonNode body, String... fields) {
+        ObjectNode values = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+        for (String field : fields) {
+            if (body.path(field).isNumber()) {
+                values.put(field, body.path(field).asDouble());
+            }
+        }
+        return values;
     }
 
     private static Double optionalDouble(JsonNode body, String field) {

@@ -18,6 +18,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * KSD を外部から操作する指令（KSD 側の Docs/ExternalControl.md 段階3）。
@@ -39,6 +41,11 @@ public class ControlService {
     private final long commandTimeoutSeconds;
 
     private final Map<String, CompletableFuture<ObjectNode>> pending = new ConcurrentHashMap<>();
+
+    /** KSD からの FlightSample を受け取る相手（プログラム用の WebSocket） */
+    private final List<Consumer<JsonNode>> sampleListeners = new CopyOnWriteArrayList<>();
+    /** KSD がつながったときに呼ぶ相手（購読をし直すため） */
+    private final List<Runnable> connectListeners = new CopyOnWriteArrayList<>();
 
     public ControlService(ObjectMapper objectMapper,
                           @Lazy KsdWebSocketHandler ksd,
@@ -186,6 +193,66 @@ public class ControlService {
     /** マニューバを消す */
     public ObjectNode deleteManeuver() {
         return request("CommandDeleteManeuver", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /** 外部からの手動操縦。throttle は value（0〜1）、rotation は pitch/yaw/roll、translation は x/y/z（-1〜1）。duration（ゲーム内の秒）を省けば、実時間で1秒新しい指令が来ないと0に戻る */
+    public ObjectNode setManualInput(String messageType, ObjectNode values, Double duration) {
+        ObjectNode params = values.deepCopy();
+        if (duration != null) {
+            params.put("duration", duration);
+        }
+        return request(messageType, params, commandTimeoutSeconds);
+    }
+
+    /** 外部からの入力をすべて0に戻す */
+    public ObjectNode releaseInputs() {
+        return request("CommandReleaseInputs", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /**
+     * プログラム用の WebSocket からの指令をそのまま KSD へ中継し、応答を非同期に返す。
+     * 早送り・待つは KSD 側の timeout に余裕を足して待つ
+     */
+    public CompletableFuture<ObjectNode> relay(ObjectNode message) {
+        String messageType = message.path("messageType").asText("");
+        long timeoutSeconds = commandTimeoutSeconds;
+        ObjectNode params = message.deepCopy();
+        params.remove("messageType");
+        params.remove("requestId");
+        if (messageType.equals("CommandTimeSkip") || messageType.equals("CommandWait")) {
+            double ksdTimeout = params.path("timeout").asDouble(0.0) > 0 ? params.path("timeout").asDouble() : DEFAULT_WAIT_TIMEOUT_SECONDS;
+            params.put("timeout", ksdTimeout);
+            timeoutSeconds = (long) Math.ceil(ksdTimeout) + WAIT_MARGIN_SECONDS;
+        }
+        long finalTimeout = timeoutSeconds;
+        return CompletableFuture.supplyAsync(() -> request(messageType, params, finalTimeout));
+    }
+
+    /** KSD へ送るだけで応答を待たない（購読の更新、接続が切れたときの入力の解除） */
+    public boolean sendWithoutResponse(String messageType, ObjectNode params) {
+        ObjectNode request = objectMapper.createObjectNode();
+        request.put("messageType", messageType);
+        request.put("requestId", UUID.randomUUID().toString());
+        request.setAll(params);
+        return ksd.sendToKsd(request.toString());
+    }
+
+    public void addSampleListener(Consumer<JsonNode> listener) {
+        sampleListeners.add(listener);
+    }
+
+    public void addConnectListener(Runnable listener) {
+        connectListeners.add(listener);
+    }
+
+    /** KSD からの FlightSample（KsdWebSocketHandler から） */
+    public void onFlightSample(JsonNode message) {
+        sampleListeners.forEach(listener -> listener.accept(message));
+    }
+
+    /** KSD がつながった（KsdWebSocketHandler から） */
+    public void onConnected() {
+        connectListeners.forEach(Runnable::run);
     }
 
     private ObjectNode requestWait(String messageType, ObjectNode params, Double timeout) {

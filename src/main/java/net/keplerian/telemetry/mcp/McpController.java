@@ -161,6 +161,7 @@ public class McpController {
                 Use list_objects to map objectId to names.
                 Only operations a player can do on screen are available. Commands act on the selected craft; use select_object to switch.
                 To fly a launch: put a rocket on the pad in the game (the player does this for now), then start_auto_launch, and wait for OrbitInsertion.
+                For manual control use set_throttle / set_rotation / set_translation with a duration (they return at once; the input stops after duration game seconds). They fail while the autopilot is on. For a closed control loop, write a program that uses the WebSocket at /ws/control instead.
                 To fly a maneuver: add_maneuver, execute_maneuver true (points the craft and turns the autopilot on), time_skip Maneuver, then wait for ManeuverComplete. The autopilot turns off after the burn. Only one maneuver can exist at a time, as on screen.
                 time_skip and wait return only when they finish (can take minutes of real time); their result includes the flight state at that moment.
                 Units: m, m/s, s, deg. Game time is seconds (Unix time).""");
@@ -222,6 +223,18 @@ public class McpController {
             new Tool("execute_maneuver",
                     "Turns automatic execution of the selected craft's maneuver on or off, as the maneuver planner's execute button does: on sets SAS to Maneuver and turns the autopilot on (the burn starts by itself at the right time, centred on the node); off releases SAS and turns the autopilot off. When the burn ends the maneuver is removed and the autopilot turns off (event ManeuverComplete). Fails if there is no maneuver or a launch is in progress.",
                     "{\"type\":\"object\",\"properties\":{\"enable\":{\"type\":\"boolean\"}},\"required\":[\"enable\"]}"),
+            new Tool("set_throttle",
+                    "Sets the main engine throttle of the selected craft (0 to 1) for duration game seconds, then back to 0. Returns at once. Fails while the autopilot is on.",
+                    "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1},\"duration\":{\"type\":\"number\",\"description\":\"Game seconds.\"}},\"required\":[\"value\",\"duration\"]}"),
+            new Tool("set_rotation",
+                    "Rotates the selected craft as holding the rotation keys does, for duration game seconds (-1 to 1 per axis; 1 is the key fully pressed). The input adds to the angular rate every frame while it lasts, and pauses SAS meanwhile; it has no effect during time acceleration. Returns at once. Fails while the autopilot is on.",
+                    "{\"type\":\"object\",\"properties\":{\"pitch\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"yaw\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"roll\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"duration\":{\"type\":\"number\",\"description\":\"Game seconds.\"}},\"required\":[\"duration\"]}"),
+            new Tool("set_translation",
+                    "Fires the RCS of the selected craft to translate it, for duration game seconds (-1 to 1 per axis; x along the craft's long axis, y and z sideways). Returns at once. Fails while the autopilot is on.",
+                    "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"y\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"z\":{\"type\":\"number\",\"minimum\":-1,\"maximum\":1},\"duration\":{\"type\":\"number\",\"description\":\"Game seconds.\"}},\"required\":[\"duration\"]}"),
+            new Tool("release_inputs",
+                    "Stops all manual inputs (throttle 0, no rotation, no translation) given by set_throttle / set_rotation / set_translation.",
+                    "{\"type\":\"object\",\"properties\":{}}"),
             new Tool("delete_maneuver",
                     "Deletes the maneuver of the selected craft. Fails if there is none or it is burning.",
                     "{\"type\":\"object\",\"properties\":{}}"));
@@ -261,6 +274,10 @@ public class McpController {
                 case "add_maneuver" -> commandResult(controlService.addManeuver(optionalDouble(arguments, "executeTime"), optionalDouble(arguments, "timeFromNow"), arguments.path("prograde").asDouble(0.0), arguments.path("normal").asDouble(0.0), arguments.path("zenith").asDouble(0.0)));
                 case "list_maneuvers" -> controlService.getManeuvers();
                 case "execute_maneuver" -> commandResult(controlService.executeManeuver(arguments.path("enable").asBoolean()));
+                case "set_throttle" -> commandResult(controlService.setManualInput("CommandSetThrottle", net.keplerian.telemetry.api.ControlRestController.pick(arguments, "value"), requiredDuration(arguments)));
+                case "set_rotation" -> commandResult(controlService.setManualInput("CommandSetRotation", net.keplerian.telemetry.api.ControlRestController.pick(arguments, "pitch", "yaw", "roll"), requiredDuration(arguments)));
+                case "set_translation" -> commandResult(controlService.setManualInput("CommandSetTranslation", net.keplerian.telemetry.api.ControlRestController.pick(arguments, "x", "y", "z"), requiredDuration(arguments)));
+                case "release_inputs" -> commandResult(controlService.releaseInputs());
                 case "delete_maneuver" -> commandResult(controlService.deleteManeuver());
                 case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));
                 default -> throw new IllegalArgumentException("Unknown tool: " + name);
@@ -309,6 +326,14 @@ public class McpController {
             throw new KsdRequestException(org.springframework.http.HttpStatus.CONFLICT, "KSD: " + result.path("reason").asText("rejected"));
         }
         return result;
+    }
+
+    /** AI からの手動操縦は長さを必須にする（返事に数秒かかるので、長さが無いと1秒で0に戻ってしまう） */
+    private static Double requiredDuration(JsonNode arguments) {
+        if (!arguments.path("duration").isNumber() || arguments.path("duration").asDouble() <= 0.0) {
+            throw new KsdRequestException(org.springframework.http.HttpStatus.BAD_REQUEST, "duration (game seconds, > 0) is required");
+        }
+        return arguments.path("duration").asDouble();
     }
 
     private static Double optionalDouble(JsonNode arguments, String field) {

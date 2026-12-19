@@ -13,9 +13,11 @@ import org.springframework.web.socket.server.standard.ServletServerContainerFact
 public class WebSocketConfig implements WebSocketConfigurer {
 
     private final KsdWebSocketHandler ksdWebSocketHandler;
+    private final ProgramWebSocketHandler programWebSocketHandler;
 
-    public WebSocketConfig(KsdWebSocketHandler ksdWebSocketHandler) {
+    public WebSocketConfig(KsdWebSocketHandler ksdWebSocketHandler, ProgramWebSocketHandler programWebSocketHandler) {
         this.ksdWebSocketHandler = ksdWebSocketHandler;
+        this.programWebSocketHandler = programWebSocketHandler;
     }
 
     @Bean
@@ -32,5 +34,8 @@ public class WebSocketConfig implements WebSocketConfigurer {
             registry.addHandler(ksdWebSocketHandler, "/ksd")
                     .setAllowedOrigins("*");
         }
+        // 自作の制御プログラム用。ブラウザ上のページからは localhost のものだけ（Origin を付けないプログラムはそのまま通る）
+        registry.addHandler(programWebSocketHandler, "/ws/control")
+                .setAllowedOriginPatterns("http://localhost:*", "http://127.0.0.1:*", "http://[::1]:*");
     }
 }
