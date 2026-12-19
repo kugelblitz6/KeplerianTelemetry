@@ -9,6 +9,7 @@ import net.keplerian.telemetry.flightrecord.FlightRecordException;
 import net.keplerian.telemetry.flightrecord.FlightRecordService;
 import net.keplerian.telemetry.model.SpaceObject;
 import net.keplerian.telemetry.store.TelemetryStore;
+import net.keplerian.telemetry.websocket.KsdWebSocketHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 
@@ -41,12 +43,16 @@ public class McpController {
 
     private final ObjectMapper objectMapper;
     private final FlightRecordService flightRecordService;
-    private final TelemetryStore store;
+    private static final Duration REFRESH_TIMEOUT = Duration.ofSeconds(2);
 
-    public McpController(ObjectMapper objectMapper, FlightRecordService flightRecordService, TelemetryStore store) {
+    private final TelemetryStore store;
+    private final KsdWebSocketHandler ksdWebSocketHandler;
+
+    public McpController(ObjectMapper objectMapper, FlightRecordService flightRecordService, TelemetryStore store, KsdWebSocketHandler ksdWebSocketHandler) {
         this.objectMapper = objectMapper;
         this.flightRecordService = flightRecordService;
         this.store = store;
+        this.ksdWebSocketHandler = ksdWebSocketHandler;
     }
 
     /** サーバからの通知（SSE）は使わない */
@@ -158,7 +164,7 @@ public class McpController {
 
     private static final List<Tool> TOOLS = List.of(
             new Tool("list_objects",
-                    "Lists the objects (planets, moons, spacecraft) KSD currently has: id, name, type, parentId. Also returns the selected object id and the game time.",
+                    "Lists the objects (planets, moons, spacecraft) KSD currently has: id, name, type, parentId. Also returns the selected object id and the game time, fetched from KSD at the time of the call (live=false means KSD did not answer and the values are the last ones received).",
                     "{\"type\":\"object\",\"properties\":{}}"),
             new Tool("get_flight_state",
                     "Returns the latest flight recorder sample of each recorded craft (the selected craft and nearby craft within 10 km) as columns (fields) and rows, plus the current parts layout of each. Field names are the samples.csv columns.",
@@ -203,7 +209,11 @@ public class McpController {
     }
 
     private ObjectNode listObjects() {
+        // 最新の Telemetry が届くまで待つ。currentTime と selectedId は Telemetry でしか更新されないため
+        final boolean live = ksdWebSocketHandler.refreshTelemetry(REFRESH_TIMEOUT);
         ObjectNode result = objectMapper.createObjectNode();
+        // false なら KSD が未接続か応答がなく、最後に受け取った時点の値
+        result.put("live", live);
         if (store.getCurrentTime() != null) {
             result.put("currentTime", store.getCurrentTime());
         } else {

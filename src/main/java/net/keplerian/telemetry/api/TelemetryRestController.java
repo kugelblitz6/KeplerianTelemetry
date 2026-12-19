@@ -11,11 +11,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.Collection;
 
 @RestController
 @RequestMapping("/api")
 public class TelemetryRestController {
+
+    private static final Duration REFRESH_TIMEOUT = Duration.ofSeconds(2);
 
     private final TelemetryStore store;
     private final KsdWebSocketHandler ksdWebSocketHandler;
@@ -30,7 +33,8 @@ public class TelemetryRestController {
      */
     @GetMapping("/objects")
     public TelemetryResponse getAll(@RequestParam(defaultValue = "false") boolean orbits) {
-        ksdWebSocketHandler.requestObjectList();
+        // 最新の Telemetry が届くまで待ってから返す（KSD が未接続や応答なしなら、手元の値をそのまま返す）
+        ksdWebSocketHandler.refreshTelemetry(REFRESH_TIMEOUT);
         Collection<SpaceObject> objects = store.getAll();
         if (!orbits) {
             objects = objects.stream().map(SpaceObject::withoutOrbitLegs).toList();

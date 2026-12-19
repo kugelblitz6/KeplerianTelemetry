@@ -114,6 +114,7 @@ target\dist\KeplerianTelemetry\start.bat
 - **単体取得:** `GET /api/objects/{id}` で特定オブジェクトのみ取得できる
 - **軌道線:** 通常のレスポンスには軌道線の版 `orbitRev` だけが入る。初回と、`orbitRev` が前回取得時から変わったオブジェクトだけ `?orbits=true` を付けて軌道線（`orbitLegs`）を取得する。描画は「親天体の `pos` ＋ 各点」を結ぶだけでよい（[軌道線の描き方](#軌道線の描き方)）
 - **ポーリングの副作用:** `GET /api/objects` を呼び出すたびにサーバが KSD へ `QueryTelemetry` を送信するため、ポーリング間隔がそのままテレメトリの更新頻度になる
+- **応答は最新の状態:** `GET /api/objects`（MCP の `list_objects` も）は、送った `QueryTelemetry` への `Telemetry` が届いてから返す（最大2秒）。KSD が未接続か応答がなければ、最後に受け取った値を返す（MCP では `live: false`）
 
 WebSocket への直接接続は不要で、REST API だけで完結する。`index.html` を `static/` フォルダに置けばサーバから配信されるが、別ホストで動かして CORS なしで利用することも可能（サーバは全オリジンを許可している）。
 

@@ -16,8 +16,11 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 @Component
@@ -36,6 +39,8 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
     private final TelemetryStore store;
     private final FlightRecordService flightRecordService;
     private final Set<WebSocketSession> sessions = new CopyOnWriteArraySet<>();
+    // refreshTelemetry() が待っている、次の Telemetry の受信
+    private final Set<CompletableFuture<Void>> telemetryWaiters = new CopyOnWriteArraySet<>();
 
     public KsdWebSocketHandler(ObjectMapper objectMapper, TelemetryStore store, FlightRecordService flightRecordService) {
         this.objectMapper = objectMapper;
@@ -89,6 +94,34 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * KSD へ QueryTelemetry を送り、応答の Telemetry が届いてストアが更新されるまで待つ。
+     * ストアの currentTime と selectedId は Telemetry を受け取ったときにしか変わらないので、
+     * 問い合わせだけ送ってすぐ読むと前回の値が返る（機体を選ぶ前の selectedId など）。
+     * ObjectList が変わっていれば KSD はその前に ObjectList を送るので、一覧も最新になる
+     *
+     * @return 更新できたら true。KSD が接続していない、または timeout までに届かなければ false
+     */
+    public boolean refreshTelemetry(Duration timeout) {
+        if (sessions.stream().noneMatch(WebSocketSession::isOpen)) {
+            return false;
+        }
+        CompletableFuture<Void> waiter = new CompletableFuture<>();
+        telemetryWaiters.add(waiter);
+        try {
+            requestObjectList();
+            waiter.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            telemetryWaiters.remove(waiter);
+        }
+    }
+
     @Override
     protected void handleTextMessage(@NonNull WebSocketSession session, @NonNull TextMessage message) {
         try {
@@ -133,6 +166,9 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
             store.putTelemetry(o.id(), o.cart(), o.kep(), o.orbitRev(), o.orbitLegs());
         }
         log.debug("Updated {} objects at t={}", msg.spaceObjects().size(), msg.currentTime());
+        for (CompletableFuture<Void> waiter : telemetryWaiters) {
+            waiter.complete(null);
+        }
     }
 
     private void handleObjectInfo(ObjectInfoMessage msg) {
