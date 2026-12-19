@@ -34,7 +34,7 @@ public class ProgramWebSocketHandler extends TextWebSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(ProgramWebSocketHandler.class);
 
     /** 中継する問い合わせ（Command〇〇 はすべて中継する） */
-    private static final Set<String> RELAYED_QUERIES = Set.of("QueryOrbit", "QueryLaunchParameters", "QueryManeuvers", "QueryPartsCatalog", "QueryDesigns");
+    private static final Set<String> RELAYED_QUERIES = Set.of("QueryOrbit", "QueryLaunchParameters", "QueryManeuvers", "QueryPartsCatalog", "QueryDesigns", "QueryLaunchSites");
 
     private static final double MAX_RATE = 20.0;
 

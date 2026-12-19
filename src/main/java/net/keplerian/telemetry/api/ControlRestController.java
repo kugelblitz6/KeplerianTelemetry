@@ -124,10 +124,22 @@ public class ControlRestController {
         return service.getDesigns(kind);
     }
 
-    /** body: {"name": "...", "kind": "rocket", "stages": [[{"part": "..."}, ...], ...]}。名前の重なり・パーツの誤りなどで断られたら 409 */
+    /** body: {"name": "...", "kind": "rocket", "stages": [[{"part": "..."}, ...], ...]}。パーツや段の分け方の誤りなどで断られたら 409 */
     @PostMapping("/designs")
     public ResponseEntity<ObjectNode> saveDesign(@RequestBody JsonNode body) {
         return commandResult(service.saveDesign(body));
+    }
+
+    /** 射場の一覧 */
+    @GetMapping("/launch-sites")
+    public ObjectNode getLaunchSites() {
+        return service.getLaunchSites();
+    }
+
+    /** body: {"rocket": "VAB_...", "payload": "VAB_...", "launchSite": 123, "parameters": {...}}。射点に先客がいるなどで断られたら 409 */
+    @PostMapping("/launch")
+    public ResponseEntity<ObjectNode> launch(@RequestBody JsonNode body) {
+        return commandResult(service.launch(body));
     }
 
     /** マニューバが無い、噴射中なら 409 */

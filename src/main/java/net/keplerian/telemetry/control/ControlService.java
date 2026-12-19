@@ -230,6 +230,19 @@ public class ControlService {
         return request("QueryDesigns", params, commandTimeoutSeconds);
     }
 
+    /** 射場の一覧（今のレベルで画面の地図に出るもの） */
+    public ObjectNode getLaunchSites() {
+        return request("QueryLaunchSites", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /** 保存した設計を射場へ出す（打ち上げ準備の画面の「射場へ行く」と同じ）。launch は {rocket, payload?, launchSite, name?, payloadName?, launchType?, parameters?} */
+    public ObjectNode launch(JsonNode launch) {
+        ObjectNode params = launch.isObject() ? ((ObjectNode) launch).deepCopy() : objectMapper.createObjectNode();
+        params.remove("messageType");
+        params.remove("requestId");
+        return request("CommandLaunch", params, commandTimeoutSeconds);
+    }
+
     /** 外部からの入力をすべて0に戻す */
     public ObjectNode releaseInputs() {
         return request("CommandReleaseInputs", objectMapper.createObjectNode(), commandTimeoutSeconds);
