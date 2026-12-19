@@ -6,6 +6,7 @@ import net.keplerian.telemetry.control.ControlService;
 import net.keplerian.telemetry.flightrecord.KsdRequestException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -92,6 +93,29 @@ public class ControlRestController {
     @PostMapping("/auto-pilot")
     public ResponseEntity<ObjectNode> setAutoPilot(@RequestBody JsonNode body) {
         return commandResult(service.setAutoPilot(body.path("enable").asBoolean()));
+    }
+
+    /** body: {"timeFromNow": 1800, "prograde": 100, "normal": 0, "zenith": 0}（executeTime でも可）。すでにマニューバがあるなど断られたら 409 */
+    @PostMapping("/maneuvers")
+    public ResponseEntity<ObjectNode> addManeuver(@RequestBody JsonNode body) {
+        return commandResult(service.addManeuver(optionalDouble(body, "executeTime"), optionalDouble(body, "timeFromNow"), body.path("prograde").asDouble(0.0), body.path("normal").asDouble(0.0), body.path("zenith").asDouble(0.0)));
+    }
+
+    @GetMapping("/maneuvers")
+    public ObjectNode getManeuvers() {
+        return service.getManeuvers();
+    }
+
+    /** body: {"enable": true}。マニューバが無い、打ち上げ中なら 409 */
+    @PostMapping("/maneuvers/execute")
+    public ResponseEntity<ObjectNode> executeManeuver(@RequestBody JsonNode body) {
+        return commandResult(service.executeManeuver(body.path("enable").asBoolean()));
+    }
+
+    /** マニューバが無い、噴射中なら 409 */
+    @DeleteMapping("/maneuvers")
+    public ResponseEntity<ObjectNode> deleteManeuver() {
+        return commandResult(service.deleteManeuver());
     }
 
     @GetMapping("/orbit")

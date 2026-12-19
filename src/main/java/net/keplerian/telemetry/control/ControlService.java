@@ -156,6 +156,38 @@ public class ControlService {
         return request("CommandSetAutoPilot", params, commandTimeoutSeconds);
     }
 
+    /** マニューバを作る（1つまで。画面と同じ）。executeTime（ゲーム内の絶対時刻）か timeFromNow（今からの秒）のどちらか。ΔV は m/s */
+    public ObjectNode addManeuver(Double executeTime, Double timeFromNow, double prograde, double normal, double zenith) {
+        ObjectNode params = objectMapper.createObjectNode();
+        if (executeTime != null) {
+            params.put("executeTime", executeTime);
+        }
+        if (timeFromNow != null) {
+            params.put("timeFromNow", timeFromNow);
+        }
+        params.put("prograde", prograde);
+        params.put("normal", normal);
+        params.put("zenith", zenith);
+        return request("CommandAddManeuver", params, commandTimeoutSeconds);
+    }
+
+    /** 選択中の機体のマニューバの一覧（今は0件か1件） */
+    public ObjectNode getManeuvers() {
+        return request("QueryManeuvers", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
+    /** マニューバの自動実行の入・切（画面のマニューバ実行ボタンと同じ。SAS をマニューバ方向にして自動操縦を入れる） */
+    public ObjectNode executeManeuver(boolean enable) {
+        ObjectNode params = objectMapper.createObjectNode();
+        params.put("enable", enable);
+        return request("CommandExecuteManeuver", params, commandTimeoutSeconds);
+    }
+
+    /** マニューバを消す */
+    public ObjectNode deleteManeuver() {
+        return request("CommandDeleteManeuver", objectMapper.createObjectNode(), commandTimeoutSeconds);
+    }
+
     private ObjectNode requestWait(String messageType, ObjectNode params, Double timeout) {
         double ksdTimeout = timeout != null && timeout > 0 ? timeout : DEFAULT_WAIT_TIMEOUT_SECONDS;
         params.put("timeout", ksdTimeout);

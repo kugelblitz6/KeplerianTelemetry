@@ -139,7 +139,7 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
                 case "FlightRecordChunk"    -> flightRecordService.onFlightRecordChunk(root);
                 case "FlightRecordComplete" -> flightRecordService.onFlightRecordComplete(root);
                 case "FlightState", "FlightEvents" -> flightRecordService.onQueryResponse(root);
-                case "CommandResult", "TimeSkipResult", "WaitResult", "Orbit", "LaunchParameters" -> controlService.onResponse(root);
+                case "CommandResult", "TimeSkipResult", "WaitResult", "Orbit", "LaunchParameters", "Maneuvers" -> controlService.onResponse(root);
                 case "Error"                -> {
                     flightRecordService.onError(root);
                     controlService.onError(root);

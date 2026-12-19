@@ -161,6 +161,7 @@ public class McpController {
                 Use list_objects to map objectId to names.
                 Only operations a player can do on screen are available. Commands act on the selected craft; use select_object to switch.
                 To fly a launch: put a rocket on the pad in the game (the player does this for now), then start_auto_launch, and wait for OrbitInsertion.
+                To fly a maneuver: add_maneuver, execute_maneuver true (points the craft and turns the autopilot on), time_skip Maneuver, then wait for ManeuverComplete. The autopilot turns off after the burn. Only one maneuver can exist at a time, as on screen.
                 time_skip and wait return only when they finish (can take minutes of real time); their result includes the flight state at that moment.
                 Units: m, m/s, s, deg. Game time is seconds (Unix time).""");
         return result;
@@ -195,7 +196,7 @@ public class McpController {
                     "Fast-forwards like the game's time skip buttons and returns when it ends. It stops a little before the target (60 s before periapsis/apoapsis/nodes, 6000 s before an SOI change, 60 s before a maneuver burn starts). reached=false with reason noTarget means there is no such point (e.g. no apoapsis on a hyperbola, no maneuver, no SOI change ahead).",
                     "{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\",\"enum\":[\"Periapsis\",\"Apoapsis\",\"AscendingNode\",\"DescendingNode\",\"SOI\",\"Maneuver\",\"Seconds\"]},\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to skip when target is Seconds.\"},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600). The skip itself continues.\"}},\"required\":[\"target\"]}"),
             new Tool("wait",
-                    "Waits without changing time acceleration until the given game seconds pass or one of the events happens to the selected craft (also ends on its explosion). Event names: flight recorder event types (Explosion, SoiChange, Landed, ObjectEnter, ObjectLeave, PartsChanged) or flight log events (LiftOff, MaxQ, BoosterJettison, StageSeparation, FairingDeployment, EngineIgnition, EngineCutoff, OrbitInsertion).",
+                    "Waits without changing time acceleration until the given game seconds pass or one of the events happens to the selected craft (also ends on its explosion). Event names: flight recorder event types (Explosion, SoiChange, Landed, ManeuverComplete, ObjectEnter, ObjectLeave, PartsChanged) or flight log events (LiftOff, MaxQ, BoosterJettison, StageSeparation, FairingDeployment, EngineIgnition, EngineCutoff, OrbitInsertion).",
                     "{\"type\":\"object\",\"properties\":{\"seconds\":{\"type\":\"number\",\"description\":\"Game seconds to wait.\"},\"events\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"timeout\":{\"type\":\"number\",\"description\":\"Real seconds to wait before giving up (default 600).\"}}}"),
             new Tool("start_auto_launch",
                     "Starts the automatic launch of the selected craft on the launch pad, as the game's launch button does: countdown, then lift-off at full throttle under the autopilot. Parameters not given keep the values set on the launch preparation screen. Returns at once (the countdown runs in real time; countDown in the result, 0 means it has already lifted off). To follow it, wait for a later event such as [\"OrbitInsertion\"] (wait only sees events after it starts, so LiftOff is missed when countDown is 0). Fails if the selected craft is not on the pad.",
@@ -211,7 +212,19 @@ public class McpController {
                     "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"enum\":[\"Off\",\"Hold\",\"Prograde\",\"Retrograde\",\"Normal\",\"Antinormal\",\"RadialOut\",\"RadialIn\",\"Target\",\"Antitarget\",\"Maneuver\"]},\"horizontal\":{\"type\":\"boolean\",\"description\":\"Also turn the HORIZONTAL (roll level) hold on or off. Omit to leave it.\"}},\"required\":[\"mode\"]}"),
             new Tool("set_auto_pilot",
                     "Turns the autopilot of the selected craft on or off, as the AUTO PILOT button does. Turning it off during a launch stops the launch guidance.",
-                    "{\"type\":\"object\",\"properties\":{\"enable\":{\"type\":\"boolean\"}},\"required\":[\"enable\"]}"));
+                    "{\"type\":\"object\",\"properties\":{\"enable\":{\"type\":\"boolean\"}},\"required\":[\"enable\"]}"),
+            new Tool("add_maneuver",
+                    "Creates a maneuver node for the selected craft, as the maneuver planner does. Only one maneuver can exist at a time (as on screen); delete the existing one first. Give the execution time (executeTime in game seconds, or timeFromNow) and the delta-v in the orbit frame (m/s): prograde (along velocity), normal (orbit normal), zenith (radial out). Returns the maneuver with the orbit after the burn and the estimated burn duration (the burn is centred on the node). Fails if the time is in the past, the orbit is not closed, or a maneuver already exists. To execute it, call execute_maneuver.",
+                    "{\"type\":\"object\",\"properties\":{\"executeTime\":{\"type\":\"number\",\"description\":\"Game time of the node (Unix seconds).\"},\"timeFromNow\":{\"type\":\"number\",\"description\":\"Game seconds from now to the node.\"},\"prograde\":{\"type\":\"number\"},\"normal\":{\"type\":\"number\"},\"zenith\":{\"type\":\"number\"}}}"),
+            new Tool("list_maneuvers",
+                    "Lists the selected craft's maneuvers (zero or one for now): index, execute time, time to the node and to the burn start, delta-v components, burn duration, whether the burn has started, and the orbit after the burn (periapsis/apoapsis altitude, period, etc.). Also returns whether the autopilot is on.",
+                    "{\"type\":\"object\",\"properties\":{}}"),
+            new Tool("execute_maneuver",
+                    "Turns automatic execution of the selected craft's maneuver on or off, as the maneuver planner's execute button does: on sets SAS to Maneuver and turns the autopilot on (the burn starts by itself at the right time, centred on the node); off releases SAS and turns the autopilot off. When the burn ends the maneuver is removed and the autopilot turns off (event ManeuverComplete). Fails if there is no maneuver or a launch is in progress.",
+                    "{\"type\":\"object\",\"properties\":{\"enable\":{\"type\":\"boolean\"}},\"required\":[\"enable\"]}"),
+            new Tool("delete_maneuver",
+                    "Deletes the maneuver of the selected craft. Fails if there is none or it is burning.",
+                    "{\"type\":\"object\",\"properties\":{}}"));
 
     private ObjectNode listTools() throws Exception {
         ObjectNode result = objectMapper.createObjectNode();
@@ -245,6 +258,10 @@ public class McpController {
                 case "stage" -> commandResult(controlService.stage());
                 case "set_sas" -> commandResult(controlService.setSas(arguments.path("mode").asText(""), arguments.path("horizontal").isBoolean() ? arguments.path("horizontal").asBoolean() : null));
                 case "set_auto_pilot" -> commandResult(controlService.setAutoPilot(arguments.path("enable").asBoolean()));
+                case "add_maneuver" -> commandResult(controlService.addManeuver(optionalDouble(arguments, "executeTime"), optionalDouble(arguments, "timeFromNow"), arguments.path("prograde").asDouble(0.0), arguments.path("normal").asDouble(0.0), arguments.path("zenith").asDouble(0.0)));
+                case "list_maneuvers" -> controlService.getManeuvers();
+                case "execute_maneuver" -> commandResult(controlService.executeManeuver(arguments.path("enable").asBoolean()));
+                case "delete_maneuver" -> commandResult(controlService.deleteManeuver());
                 case "wait" -> controlService.waitFor(optionalDouble(arguments, "seconds"), stringList(arguments.path("events")), optionalDouble(arguments, "timeout"));
                 default -> throw new IllegalArgumentException("Unknown tool: " + name);
             };

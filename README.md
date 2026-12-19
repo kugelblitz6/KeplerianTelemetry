@@ -315,8 +315,8 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 
 ### 外部からの操作のメッセージ
 
-[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
-仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a・3b の詳細）。
+[外部からの操作](#外部からの操作)の指令。`protocolVersion` 3 以上の KSD が応える（自動操縦の指令は 4 以上、マニューバの指令は 5 以上）。要求と応答の `requestId` は飛行記録と同じ扱い。
+仕様の正本は KSD リポジトリの `Docs/ExternalControl.md`（段階3a・3b・3c の詳細）。
 
 | 方向 | `messageType` | 内容 |
 |---|---|---|
@@ -330,6 +330,10 @@ KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだ�
 | サーバ → KSD | `CommandStage` | `{ "requestId": "..." }` |
 | サーバ → KSD | `CommandSetSas` | `{ "requestId": "...", "mode": "Prograde", "horizontal": true }` |
 | サーバ → KSD | `CommandSetAutoPilot` | `{ "requestId": "...", "enable": false }` |
+| サーバ → KSD | `CommandAddManeuver` | `{ "requestId": "...", "timeFromNow": 1800, "prograde": 100, "normal": 0, "zenith": 0 }`（`timeFromNow` の代わりに `executeTime` でも可。マニューバは画面と同じく1つまで。応答の `CommandResult` に `maneuver`） |
+| サーバ → KSD | `QueryManeuvers` | `{ "requestId": "..." }`（応答は `Maneuvers`） |
+| サーバ → KSD | `CommandDeleteManeuver` | `{ "requestId": "..." }` |
+| サーバ → KSD | `CommandExecuteManeuver` | `{ "requestId": "...", "enable": true }`（応答の `CommandResult` に `autoPilot` と `sas`） |
 | KSD → サーバ | `CommandResult` | `{ "requestId": "...", "ok": true, "reason": "...", "frame": 123, ... }`（`CommandSetTimeRatio` では `ratio` と `maxRatio` も） |
 | KSD → サーバ | `TimeSkipResult` / `WaitResult` | `{ "requestId": "...", "reached": true, "reason": "reached", "frame": 123, "gameTime": ..., "event": {...}, "state": {...} }` |
 | KSD → サーバ | `LaunchParameters` | `{ "requestId": "...", "objectId": ..., "parameters": {...}, "autoPilot": true, "launchPhase": "GravityTurn", "onPad": false, "countingDown": false, "sas": "Hold", "horizontal": false }` |
@@ -521,6 +525,10 @@ KSD を外部から操作する（KSD 側の `Docs/ExternalControl.md`）。で�
 | POST | `/api/control/stage` | なし | 次のステージへ（ブースターが先）。分離するものが無ければ 409 |
 | POST | `/api/control/sas` | `{"mode": "Prograde", "horizontal": true}` | SAS をその状態にする。`mode` は `Off` / `Hold` / `Prograde` / `Retrograde` / `Normal` / `Antinormal` / `RadialOut` / `RadialIn` / `Target` / `Antitarget` / `Maneuver` |
 | POST | `/api/control/auto-pilot` | `{"enable": false}` | 自動操縦の入・切 |
+| POST | `/api/control/maneuvers` | `{"timeFromNow": 1800, "prograde": 100, "normal": 0, "zenith": 0}` | マニューバを作る（`executeTime` でも可）。ΔV は軌道座標系の m/s。画面と同じく1つまでで、すでにあれば 409 |
+| GET | `/api/control/maneuvers` | なし | マニューバの一覧（今は0件か1件。実施時刻、残り時間、ΔV、噴射時間、噴射後の軌道） |
+| POST | `/api/control/maneuvers/execute` | `{"enable": true}` | マニューバの自動実行の入・切（画面の実行ボタンと同じ。SAS をマニューバ方向にして自動操縦を入れる）。噴射が終わるとマニューバが消えて自動操縦が切れる。マニューバが無い・打ち上げ中なら 409 |
+| DELETE | `/api/control/maneuvers` | なし | マニューバを消す。無い・噴射中なら 409 |
 
 - 指令が受け付けられなかった（`ok: false`）ときは 409。KSD が未接続なら 503、応答が無ければ 504、KSD が `Error` を返したら 400
 - 打ち上げパラメータの項目（`targetApAlt`、`targetPeAlt`、`azimuth`、`turnStartAlt`、`turnEndAlt`、`initialPitch`、`apLimitAlt`、`peLimitAlt`、`forceFirstStageSeparation`）は打上準備の画面と同じ。単位は m と度
@@ -554,6 +562,10 @@ claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
 | `stage` | なし | `POST /api/control/stage` と同じ |
 | `set_sas` | `mode`, `horizontal` | `POST /api/control/sas` と同じ |
 | `set_auto_pilot` | `enable` | `POST /api/control/auto-pilot` と同じ |
+| `add_maneuver` | `executeTime` / `timeFromNow`, `prograde`, `normal`, `zenith` | `POST /api/control/maneuvers` と同じ |
+| `list_maneuvers` | なし | `GET /api/control/maneuvers` と同じ |
+| `execute_maneuver` | `enable` | `POST /api/control/maneuvers/execute` と同じ |
+| `delete_maneuver` | なし | `DELETE /api/control/maneuvers` と同じ |
 
 - ファイルはサーバの PC に書かれるので、MCP クライアントが同じ PC で動いていればそのまま読める
 - 指令が受け付けられなかったときや KSD の応答が無いときは、ツールの結果を `isError: true` にして理由を返す
