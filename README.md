@@ -14,6 +14,8 @@ WebSocket 経由で KSDから各天体／宇宙機の軌道情報（カルテシ
 - [Web ダッシュボード](#web-ダッシュボード)
 - [WebSocket API](#websocket-api)
 - [REST API](#rest-api)
+- [飛行記録](#飛行記録)
+- [MCP サーバ](#mcp-サーバ)
 - [データモデル](#データモデル)
 
 ---
@@ -84,7 +86,12 @@ target\dist\KeplerianTelemetry\start.bat
 | プロパティ | デフォルト値 | 説明 |
 |---|---|---|
 | `server.port` | `8080` | リスンポート |
+| `server.address` | `127.0.0.1` | 受け付けるアドレス。既定ではこの PC からの接続だけを受ける（KSD・ダッシュボード・REST・MCP すべて）。KSD を別の PC で動かすときは `0.0.0.0` などにする。`127.0.0.1` のときは IPv6 の `::1` でも待ち受ける（Windows では `localhost` が先に `::1` へ解決され、KSD の接続先が `ws://localhost:8080/ksd` のため） |
 | `logging.level.net.keplerian.telemetry.websocket.KsdWebSocketHandler` | `INFO` | WebSocket ハンドラのログレベル |
+| `keplerian.flight-record.dir` | `flight-records` | 飛行記録の書き出し先。相対パスは起動したフォルダから |
+| `keplerian.flight-record.max-records` | `20` | 残す飛行記録のフォルダ数（新しい方から） |
+| `keplerian.flight-record.record-timeout-seconds` | `120` | 飛行記録を受け取り終えるまで待つ秒数 |
+| `keplerian.flight-record.query-timeout-seconds` | `10` | 今の状態・イベント一覧の応答を待つ秒数 |
 
 ---
 
@@ -208,6 +215,7 @@ KSD は軌道線（`orbitRev` / `orbitLegs`）を、**接続後の最初の `Tel
 | フィールド | 型 | 説明 |
 |---|---|---|
 | `messageType` | string | 固定値 `"ObjectList"` |
+| `protocolVersion` | number | メッセージの版（省略可。無ければ `1`）。`2` 以上なら[飛行記録](#飛行記録)の問い合わせに応じる |
 | `spaceObjects[].id` | number | オブジェクト固有 ID |
 | `spaceObjects[].name` | string | オブジェクト名 |
 | `spaceObjects[].type` | string | 種別（`"planet"`, `"satellite"` 等） |
@@ -275,6 +283,30 @@ KSD は軌道線（`orbitRev` / `orbitLegs`）を、**接続後の最初の `Tel
 > **ケプラー要素について:** `kep` は親天体の赤道面を基準とした軌道要素で、`pos` とは座標系が異なる（KSD 内部で親天体の赤道傾斜などの変換を経て `pos` になる）。軌道線は `kep` から計算せず、`orbitLegs` を使うこと。
 
 > **注意:** KSDが送出する `nan`、`-nan(ind)`、`inf`、`-inf` 等の非数値はサーバ側で JSON の `null` に変換される。
+
+---
+
+### 飛行記録のメッセージ
+
+[飛行記録](#飛行記録)の問い合わせ。要求には `requestId`（任意の文字列）を付け、KSD は応答に同じ `requestId` を付けて返す。
+KSD が `ObjectList` で `protocolVersion` 2 以上を送ってきたときだけ使える。
+
+| 方向 | `messageType` | 内容 |
+|---|---|---|
+| サーバ → KSD | `QueryFlightRecord` | `{ "requestId": "...", "seconds": 60 }` 直近 `seconds` 秒（実時間。0 なら KSD が保持している全部＝最大5分）の記録を要求する |
+| KSD → サーバ | `FlightRecordChunk` | `{ "requestId": "...", "file": "samples.csv", "seq": 0, "last": false, "data": "..." }` 記録の1ファイルの一部 |
+| KSD → サーバ | `FlightRecordComplete` | `{ "requestId": "...", "files": [...], "samples": 12334, "events": 18, "objectIds": [...], "firstGameTime": ..., "lastGameTime": ..., "durationRealTime": ... }` すべてのファイルを送り終えた |
+| サーバ → KSD | `QueryFlightState` | `{ "requestId": "..." }` 今の状態を要求する |
+| KSD → サーバ | `FlightState` | `{ "requestId": "...", "fields": [...], "rows": [[...], ...], "parts": [...] }` |
+| サーバ → KSD | `QueryFlightEvents` | `{ "requestId": "...", "seconds": 60 }` 直近 `seconds` 秒のイベントを要求する |
+| KSD → サーバ | `FlightEvents` | `{ "requestId": "...", "events": [...], "truncated": false }` |
+| KSD → サーバ | `Error` | `{ "requestId": "...", "reason": "no flight record" }` 要求に応えられない |
+
+- `FlightRecordChunk` の `file` は `samples.csv` / `events.csv` / `parts.json` のどれか。ファイルごとに `seq` が 0 から増え、最後の1件で `last` が `true` になる。
+  `data` をつなげたものが、KSD のゲーム内の書き出しボタンで書かれるファイルと同じ中身になる（UTF-8）。1件の `data` は最大100万文字
+- `FlightState` の `fields` は samples.csv の列名、`rows` は記録中の機体（選択中の機体と、その近く10km以内の宇宙機）ごとの最新の1行。空欄（値が無い）は `null`。`parts` は parts.json の `snapshots` と同じ形
+- `FlightEvents` の `events[]` は `{ frame, realTime, gameTime, objectId, type, detail }`（events.csv と同じ）。最大500件で、超えたら新しい方から500件にして `truncated` を `true` にする
+- 列の意味と単位は KSD リポジトリの `Docs/FlightRecorder.md` を参照
 
 ---
 
@@ -396,6 +428,74 @@ GET /api/objects/3?orbits=true
 **レスポンス（404 Not Found）**
 
 指定 ID が存在しない場合。ボディなし。
+
+---
+
+## 飛行記録
+
+KSD の飛行記録（選択中の機体と、その近く10km以内の宇宙機の状態を毎フレーム記録したもの）を取り出す。
+
+- **時系列はファイルで渡す**。サーバが KSD から受け取り、この PC に CSV / JSON で書き出す。応答はフォルダのパスと概要だけ
+- **今の状態とイベント一覧は応答で直接返す**
+
+### POST /api/flight-record
+
+直近の記録を KSD から取り寄せ、`keplerian.flight-record.dir` の下に新しいフォルダ（`yyyyMMdd-HHmmss`）を作って書き出す。書き終わるまで待つ。
+
+| クエリ | 既定 | 説明 |
+|---|---|---|
+| `seconds` | `0` | 直近何秒ぶんか（実時間）。0 なら KSD が保持している全部（最大5分） |
+
+```json
+{
+  "directory": "C:\\KeplerianTelemetry\\flight-records\\20261219-105640",
+  "files": ["samples.csv", "events.csv", "parts.json"],
+  "samples": 12334,
+  "events": 18,
+  "objectIds": [1001, 1002],
+  "firstGameTime": 852076800.0,
+  "lastGameTime": 852077050.5,
+  "durationRealTime": 205.3
+}
+```
+
+### GET /api/flight-state
+
+今の状態。中身は `FlightState` メッセージから `messageType` と `requestId` を除いたもの。
+
+### GET /api/flight-events
+
+直近 `seconds` 秒（既定 0＝全部）のイベント。中身は `FlightEvents` メッセージから `messageType` と `requestId` を除いたもの。
+
+### エラー
+
+| ステータス | 意味 |
+|---|---|
+| 404 | KSD に記録が無い（`{"error": "KSD: no flight record"}`） |
+| 503 | KSD が接続していない |
+| 504 | KSD が時間内に応答しなかった |
+
+---
+
+## MCP サーバ
+
+`http://localhost:8080/mcp` で MCP サーバ（Streamable HTTP）として動く。Claude Code などの MCP クライアントから、KSD の飛行記録を読める。
+
+Claude Code に登録する例:
+
+```bash
+claude mcp add --transport http keplerian-telemetry http://localhost:8080/mcp
+```
+
+| ツール | 引数 | 内容 |
+|---|---|---|
+| `list_objects` | なし | KSD のオブジェクト一覧（id・名前・種別・親）、選択中の ID、ゲーム内時刻 |
+| `get_flight_state` | なし | `GET /api/flight-state` と同じ |
+| `get_flight_events` | `seconds` | `GET /api/flight-events` と同じ |
+| `save_flight_record` | `seconds` | `POST /api/flight-record` と同じ。返されたフォルダのファイルをクライアントが読む |
+
+- ファイルはサーバの PC に書かれるので、MCP クライアントが同じ PC で動いていればそのまま読める
+- ブラウザ上のページから叩かれないよう、`Origin` が localhost 以外の要求は 403 にする
 
 ---
 

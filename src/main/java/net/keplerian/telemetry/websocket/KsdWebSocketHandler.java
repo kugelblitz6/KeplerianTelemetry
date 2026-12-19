@@ -2,6 +2,7 @@ package net.keplerian.telemetry.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import net.keplerian.telemetry.flightrecord.FlightRecordService;
 import net.keplerian.telemetry.model.ObjectInfoMessage;
 import net.keplerian.telemetry.model.SpaceObjectInput;
 import net.keplerian.telemetry.model.TelemetryMessage;
@@ -33,18 +34,45 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
 
     private final ObjectMapper objectMapper;
     private final TelemetryStore store;
+    private final FlightRecordService flightRecordService;
     private final Set<WebSocketSession> sessions = new CopyOnWriteArraySet<>();
 
-    public KsdWebSocketHandler(ObjectMapper objectMapper, TelemetryStore store) {
+    public KsdWebSocketHandler(ObjectMapper objectMapper, TelemetryStore store, FlightRecordService flightRecordService) {
         this.objectMapper = objectMapper;
         this.store = store;
+        this.flightRecordService = flightRecordService;
+    }
+
+    /**
+     * 接続中の KSD へメッセージを送る（普通は1つ。複数あれば最初の1つ）
+     *
+     * @return 送れたら true。KSD が接続していなければ false
+     */
+    public boolean sendToKsd(String payload) {
+        for (WebSocketSession session : sessions) {
+            if (!session.isOpen()) continue;
+            try {
+                send(session, payload);
+                return true;
+            } catch (Exception e) {
+                log.warn("Failed to send to {}: {}", session.getId(), e.getMessage());
+            }
+        }
+        return false;
+    }
+
+    /** WebSocketSession の送信はスレッドセーフでないので、セッションごとに順に送る */
+    private static void send(WebSocketSession session, String payload) throws java.io.IOException {
+        synchronized (session) {
+            session.sendMessage(new TextMessage(payload));
+        }
     }
 
     @Override
     public void afterConnectionEstablished(@NonNull WebSocketSession session) throws Exception {
         sessions.add(session);
         log.info("KSD connected: {}", session.getId());
-        session.sendMessage(new TextMessage(QUERY_OBJECTS));
+        send(session, QUERY_OBJECTS);
         log.debug("Sent QueryObjects to {}", session.getId());
         requestObjectList();
     }
@@ -53,7 +81,7 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
         for (WebSocketSession session : sessions) {
             if (!session.isOpen()) continue;
             try {
-                session.sendMessage(new TextMessage(QUERY_TELEMETRY));
+                send(session, QUERY_TELEMETRY);
                 log.debug("Sent QueryTelemetry (scheduled) to {}", session.getId());
             } catch (Exception e) {
                 log.warn("Failed to send QueryTelemetry to {}: {}", session.getId(), e.getMessage());
@@ -64,20 +92,38 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
     @Override
     protected void handleTextMessage(@NonNull WebSocketSession session, @NonNull TextMessage message) {
         try {
-            log.debug("Raw payload: {}", message.getPayload());
-            String sanitized = NON_NUMERIC_PATTERN.matcher(message.getPayload()).replaceAll("null");
-            JsonNode root = objectMapper.readTree(sanitized);
+            String payload = message.getPayload();
+            log.debug("Raw payload ({} chars)", payload.length());
+            JsonNode root = parse(payload);
 
             String messageType = root.path("messageType").asText("");
             switch (messageType) {
-                case "Telemetry"  -> handleTelemetry(objectMapper.treeToValue(root, TelemetryMessage.class));
-                case "ObjectList" -> handleObjectInfo(objectMapper.treeToValue(root, ObjectInfoMessage.class));
-                default           -> log.warn("Unknown messageType '{}' from {}", messageType, session.getId());
+                case "Telemetry"            -> handleTelemetry(objectMapper.treeToValue(root, TelemetryMessage.class));
+                case "ObjectList"           -> handleObjectInfo(objectMapper.treeToValue(root, ObjectInfoMessage.class));
+                case "FlightRecordChunk"    -> flightRecordService.onFlightRecordChunk(root);
+                case "FlightRecordComplete" -> flightRecordService.onFlightRecordComplete(root);
+                case "FlightState", "FlightEvents" -> flightRecordService.onQueryResponse(root);
+                case "Error"                -> flightRecordService.onError(root);
+                default                     -> log.warn("Unknown messageType '{}' from {}", messageType, session.getId());
             }
         } catch (Exception e) {
+            String payload = message.getPayload();
             log.error("Failed to process message from {}: {}", session.getId(), e.getMessage());
-            log.error("Failing payload: {}", message.getPayload());
+            log.error("Failing payload: {}", payload.length() > 2000 ? payload.substring(0, 2000) + "..." : payload);
         }
+    }
+
+    /**
+     * C++ の非数値リテラル（-nan(ind) など）を null に置き換えてから読む。
+     * ただし飛行記録の分割メッセージは置き換えない。中身が CSV / JSON の大きな文字列で、置き換えが文字列の中身にも当たりうるため
+     * （KSD は CSV の非数値を空欄で書くので、置き換えは要らない）
+     */
+    private JsonNode parse(String payload) throws java.io.IOException {
+        String head = payload.substring(0, Math.min(100, payload.length()));
+        if (head.contains("\"FlightRecordChunk\"")) {
+            return objectMapper.readTree(payload);
+        }
+        return objectMapper.readTree(NON_NUMERIC_PATTERN.matcher(payload).replaceAll("null"));
     }
 
     private void handleTelemetry(TelemetryMessage msg) {
@@ -101,6 +147,9 @@ public class KsdWebSocketHandler extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
         sessions.remove(session);
+        if (sessions.stream().noneMatch(WebSocketSession::isOpen)) {
+            flightRecordService.onDisconnected();
+        }
         log.info("KSD disconnected: {} ({})", session.getId(), status);
     }
 
